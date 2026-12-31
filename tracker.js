@@ -60,13 +60,67 @@ function clean(frame) {
   return big.canvas;
 }
 
-onmessage = e => {
+// Precision mode: a larger model (RTMPose) corrects the joints that MediaPipe finds, and holds on to a hand that
+// MediaPipe loses. It only stays on if the graphics chip is quick enough to play with.
+const FAST = 35;
+let rtm = null, kept = [], timing = false, last = [];
+async function precise(on, force) {
+  if (rtm) { rtm.close(); rtm = null; kept = []; }
+  if (!on) return postMessage({ type: 'precise', on: false });
+  try {
+    const { createRtm } = await import(base + 'precise/rtm.js');
+    const made = await createRtm({ onProgress: part => postMessage({ type: 'precise', part }) });
+    const c = new OffscreenCanvas(256, 256), box = { cx: 128, cy: 128, size: 256 }, ms = [];
+    c.getContext('2d').fillRect(0, 0, 256, 256);
+    timing = true; // live tracking waits, or it would make a good graphics chip look slow
+    for (let i = 0; i < 30; i++) { const t = performance.now(); await made.run(c, [box, box]); ms.push(performance.now() - t); }
+    const time = Math.round(ms.slice(15).sort((a, b) => a - b)[7]);
+    if (time > FAST && !force) { made.close(); return postMessage({ type: 'precise', on: false, slow: time }); }
+    rtm = made; postMessage({ type: 'precise', on: true });
+  } catch (e) { postMessage({ type: 'precise', on: false, error: String(e && e.message || e) }); }
+  finally { timing = false; }
+}
+const D2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const centre = p => [p.reduce((n, q) => n + q[0], 0) / 21, p.reduce((n, q) => n + q[1], 0) / 21];
+const flat = p => [5, 9, 13, 17].map(k => D2(p[k], p[k + 3]) / (D2(p[k], p[k + 1]) + D2(p[k + 1], p[k + 2]) + D2(p[k + 2], p[k + 3]) || 1));
+// A square around the hand with room to spare, turned so that the fingers point up.
+function around(p) {
+  const kx = (p[5][0] + p[9][0] + p[13][0] + p[17][0]) / 4 - p[0][0], ky = (p[5][1] + p[9][1] + p[13][1] + p[17][1]) / 4 - p[0][1];
+  const angle = Math.atan2(kx, -ky), c = Math.cos(angle), s = Math.sin(angle), u = p.map(q => q[0] * c + q[1] * s), v = p.map(q => q[1] * c - q[0] * s);
+  const u0 = Math.min(...u), u1 = Math.max(...u), v0 = Math.min(...v), v1 = Math.max(...v), mu = (u0 + u1) / 2, mv = (v0 + v1) / 2;
+  return { cx: mu * c - mv * s, cy: mu * s + mv * c, size: Math.max(u1 - u0, v1 - v0) * 1.75, angle };
+}
+async function refine(found, src) {
+  const w = src.width, h = src.height, left = [...kept];
+  const jobs = found.map(hand => {
+    const p = hand.points.map(q => [q[0] * w, q[1] * h]), i = left.findIndex(k => D2(centre(k.p), centre(p)) < .5 * D2(p[0], p[9]));
+    return { hand, p, from: i < 0 ? p : left.splice(i, 1)[0].p, missed: 0 };
+  });
+  for (const k of left) if (jobs.length < 2 && k.missed < 6) jobs.push({ hand: { ...k.hand, sign: '' }, from: k.p, missed: k.missed + 1 });
+  const seen = await rtm.run(src, jobs.map(j => around(j.from)));
+  kept = [];
+  return jobs.flatMap((j, i) => {
+    // The model answers even where there is no hand, and its own score cannot tell. So believe it only when it agrees
+    // with MediaPipe or, for a hand that MediaPipe just lost, with where and how big that hand was.
+    const p = seen[i], was = j.p || j.from, big = D2(was[0], was[9]), grown = D2(p[0], p[9]) / (big || 1);
+    if (D2(centre(p), centre(was)) > (j.p ? .5 : .8) * big || (!j.p && (grown < .7 || grown > 1.4))) return j.p ? [j.hand] : [];
+    const hand = { ...j.hand, points: p.map(q => [q[0] / w, q[1] / h]) };
+    if (!j.p) hand.straight = flat(p);
+    kept.push({ hand, p, missed: j.missed });
+    return [hand];
+  });
+}
+
+onmessage = async e => {
+  if (e.data.precise !== undefined) return precise(e.data.precise, e.data.force);
   const { frame, t } = e.data;
+  if (timing) { frame.close(); return postMessage({ type: 'hands', hands: last, t }); }
   let out = [];
   try { if (hands) {
-    const r = hands.recognizeForVideo(clean(frame), t);
+    const src = clean(frame), r = hands.recognizeForVideo(src, t);
     out = r.landmarks.map((h, i) => ({ points: h.map(p => [p.x, p.y]), straight: straight(r.worldLandmarks[i]), thumb: thumb(r.worldLandmarks[i]), side: r.handedness[i][0].categoryName, sign: r.gestures[i][0].score > .55 ? r.gestures[i][0].categoryName : '' }));
+    if (rtm) out = await refine(out, src);
   } }
-  finally { frame.close(); postMessage({ type: 'hands', hands: out, t }); }
+  finally { frame.close(); last = out; postMessage({ type: 'hands', hands: out, t }); }
 };
 start().catch(e => postMessage({ type: 'error', message: String(e && e.message || e) }));

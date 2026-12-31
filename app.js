@@ -425,12 +425,30 @@ function startWorker() {
   worker.onerror = e => fail(e.message || 'worker error');
   worker.onmessage = ({ data: d }) => {
     if (d.type === 'progress' && !ready && !$('msg').textContent.startsWith('The camera')) msg(d.part < 1 ? `Loading hand tracking, ${Math.round(d.part * 100)}%` : 'Starting hand tracking');
-    if (d.type === 'ready') { ready = true; if (stream) playing(); else if (/^(Load|Start)/.test($('msg').textContent)) msg('Hand tracking is ready.'); }
+    if (d.type === 'ready') { ready = true; if (wantPrecise) askPrecise(true); if (stream) playing(); else if (/^(Load|Start)/.test($('msg').textContent)) msg('Hand tracking is ready.'); }
+    if (d.type === 'precise') showPrecise(d);
     if (d.type === 'error') fail(d.message);
     if (d.type === 'hands') { busy = false; if (stream) onHands(d.hands, d.t); look(); }
   };
 }
 function playing() { msg(''); $('intro').hidden = true; lastSeen = performance.now(); hint(HANDS_TIP); $('tip').className = 'on'; }
+// ---------- precision mode ----------
+let wantPrecise = false, noteTimer = 0;
+try { wantPrecise = localStorage.airstringprecise === 'on'; } catch {}
+const note = t => { $('note').textContent = t; clearTimeout(noteTimer); noteTimer = setTimeout(() => { $('note').textContent = ''; }, 15000); };
+function askPrecise(on) {
+  $('precise').disabled = true;
+  worker.postMessage({ precise: on, force: location.search.includes('precision=force') });
+}
+function showPrecise(d) {
+  if (d.part !== undefined) { $('precise').textContent = `Precision ${Math.round(d.part * 100)}%`; return; }
+  $('precise').disabled = false; $('precise').textContent = d.on ? 'Precision on' : 'Precision off'; $('precise').setAttribute('aria-pressed', d.on);
+  try { localStorage.airstringprecise = d.on ? 'on' : 'off'; } catch {}
+  if (d.slow) note(`Precision needs a faster graphics chip: this one takes ${d.slow} ms a picture, and playing needs 35 or less. If your laptop has a second graphics card, set your browser to High performance in Windows graphics settings, restart it and try again.`);
+  else if (d.error) note(`Precision could not start here (${d.error}). Normal tracking is still on.`);
+  else if (d.on) note('Precision is on.');
+}
+$('precise').onclick = () => { if (ready) askPrecise($('precise').getAttribute('aria-pressed') !== 'true'); };
 let sent = -1, sentAt = 0;
 function look() {
   if (stream && ready && !busy && cam.readyState >= 2 && cam.currentTime !== sent && (performance.now() - lastSeen < 2000 || performance.now() - sentAt > 100)) {

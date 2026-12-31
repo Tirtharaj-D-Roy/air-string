@@ -35,8 +35,15 @@ python -m http.server 8000
 
 Then open http://localhost:8000. The camera needs `localhost` or HTTPS, so opening the file directly will not work.
 
+## Precision mode
+
+The Precision button downloads a larger hand model (45 MB) that corrects the joints MediaPipe finds. It runs on WebGPU, times itself first, and stays off if the graphics chip needs more than 35 ms a picture.
+
+On 138 labelled photos that the model was not trained on, it cut the average joint error by about a quarter and the typical thumb-tip error by about 45%.
+
 ## Credits
 
 - Idea: Air String by @alapanx on Instagram, inspired by @yurii17k
 - Hand tracking: [MediaPipe](https://github.com/google-ai-edge/mediapipe) by Google, Apache License 2.0 (`lib/LICENSE-mediapipe.txt`)
+- Precision mode: [RTMPose](https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose) hand model from OpenMMLab's MMPose (Apache License 2.0), converted to 16-bit, run with [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) (MIT). Some of its training photos were released for research only, so check that before any commercial use.
 - Piano: Salamander Grand Piano V3 by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
