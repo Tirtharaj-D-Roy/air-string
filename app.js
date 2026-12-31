@@ -3,7 +3,9 @@
 const $ = id => document.getElementById(id);
 const release = new URL(document.currentScript.src).search;
 const cv = $('stage'), ctx = cv.getContext('2d'), cam = $('cam');
-const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+// Follows the system's reduced motion setting until the Effects button is used.
+let calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+try { if (localStorage.airstringfx) calm = localStorage.airstringfx === 'off'; } catch {}
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SCALES = { chromatic: [0,1,2,3,4,5,6,7,8,9,10,11], major: [0,2,4,5,7,9,11], minor: [0,2,3,5,7,8,10], penta: [0,2,4,7,9] };
 const MOUSE_TIP = 'Mouse: drag to draw, sweep across to pluck, drag an end to retune';
@@ -466,6 +468,14 @@ $('go').onclick = startCam; $('stop').onclick = stopCam;
 $('harp').onclick = () => { wakeAudio(); harp(); }; $('undo').onclick = undo; $('clear').onclick = clear;
 $('key').onchange = $('scale').onchange = retune;
 $('touch').onclick = e => { const on = e.target.getAttribute('aria-pressed') !== 'true'; e.target.setAttribute('aria-pressed', on); e.target.textContent = on ? 'Pluck' : 'Draw'; };
+const showFx = () => { $('fx').textContent = calm ? 'Effects off' : 'Effects on'; $('fx').setAttribute('aria-pressed', !calm); };
+$('fx').onclick = () => {
+  calm = !calm; showFx(); try { localStorage.airstringfx = calm ? 'off' : 'on'; } catch {}
+  // A quick strum shows what changed.
+  wakeAudio();
+  if (!calm) strings.filter(s => !s.held).slice(0, 9).forEach((s, i) => setTimeout(() => pluck(s, .4, 1.1, performance.now()), 60 * i));
+};
+showFx();
 addEventListener('keydown', e => { if (e.key.toLowerCase() === 'z' && e.target.tagName !== 'SELECT') undo(); });
 addEventListener('resize', fit);
 

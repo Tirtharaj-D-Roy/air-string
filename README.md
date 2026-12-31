@@ -14,6 +14,7 @@ A musical instrument you play in the air. Pinch to draw a string of light on you
 | Rest your hand | Make a fist: it won't draw or play | |
 | Delete one | Shrink it to almost nothing | Same |
 | Undo | Hold a peace sign ✌️ | Undo button or Z |
+| Animations | | Effects button |
 | Clear the screen | Hold a thumbs down 👎 | Clear button |
 
 Hold a hand sign still until its ring fills. Undo also brings back a cleared screen.
