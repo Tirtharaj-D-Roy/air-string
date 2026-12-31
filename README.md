@@ -23,8 +23,8 @@ A faster sweep is louder. Choose a key and scale to make every string land on a 
 
 ## How it works
 
-- `tracker.js` runs MediaPipe hand tracking in a Web Worker, so drawing stays smooth.
-- `app.js` reads the 21 points on each hand to tell which fingers are open, turns that into pinches, plucks and hand signs, moves each string with a small wave simulation, draws it all on a canvas, and plays piano recordings with the Web Audio API.
+- `tracker.js` cleans up each camera picture and runs MediaPipe hand tracking in a Web Worker, so drawing stays smooth.
+- `app.js` reads the 21 points on each hand to tell which fingers are open, smooths them and makes up for camera delay, turns that into pinches, plucks and hand signs, moves each string with a small wave simulation, draws it all on a canvas, and plays piano recordings with the Web Audio API.
 - Everything runs in the browser. The camera picture is never uploaded.
 
 There is no build step. To run it locally:

@@ -9,7 +9,7 @@ try { if (localStorage.airstringfx) calm = localStorage.airstringfx === 'off'; }
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SCALES = { chromatic: [0,1,2,3,4,5,6,7,8,9,10,11], major: [0,2,4,5,7,9,11], minor: [0,2,3,5,7,8,10], penta: [0,2,4,7,9] };
 const MOUSE_TIP = 'Mouse: drag to draw, sweep across to pluck, drag an end to retune';
-const HANDS_TIP = 'Pinch thumb and index to draw. Sweep any open finger to pluck. Make a fist to rest. Hold \u270c\ufe0f to undo, \ud83d\udc4e to clear.';
+const HANDS_TIP = 'Pinch to draw, sweep to pluck, fist to rest. Hold \u270c\ufe0f to undo, \ud83d\udc4e to clear.';
 const MIN_LEN = .035, GRAB = .035;
 let W = 1, H = 1, asp = .5625, k = 1, ox = 0, oy = 0;
 let strings = [], sparks = [], hands = [], nextId = 1;
@@ -65,6 +65,7 @@ const newString = (ax, ay, bx, by) => {
   s.midi = snap(rawPitch(len(s))); return s;
 };
 const say = t => { $('now').textContent = t; };
+const status = t => { if ($('hands').textContent !== t) $('hands').textContent = t; };
 const hint = t => { if ($('tip').textContent !== t) $('tip').textContent = t; };
 
 // Every change can be undone. Heights are kept as a share of the picture, whatever its shape.
@@ -128,44 +129,55 @@ function strum(p, q, dt, t, tip, hand = null, finger = 0) {
 
 // ---------- hands ----------
 // Hand signs, held still for a moment.
-const HOLD = 700, SIGNS = { Thumb_Down: { name: 'Clear', run: () => clear() }, Victory: { name: 'Undo', run: () => undo() } };
+const HOLD = 700, SIGNS = { Thumb_Down: { name: 'Clear', doing: 'clearing', run: () => clear() }, Victory: { name: 'Undo', doing: 'undoing', run: () => undo() } };
 const TIPS = [4, 8, 12, 16, 20];
-const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
 const D = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 const middle = l => ({ x: l.reduce((n, p) => n + p.x, 0) / 21, y: l.reduce((n, p) => n + p.y, 0) / 21 });
 const sizeOf = l => Math.max(D(l[0], l[9]), D(l[5], l[17]) * 1.3) || 1;
 // Each finger from thumb to little: above 0 is open, below 0 is folded, and about 1 either way is certain.
 const limit = v => Math.max(-2, Math.min(2, v));
 const openness = d => [limit(Math.min((d.thumb[0] - 1.08) / .1, (d.thumb[1] - .42) / .06)), ...d.straight.map(v => limit((v - .545) / .04))];
+const blend = (cutoff, secs) => 1 / (1 + 1 / (6.283 * cutoff * secs));
+// Where a moving point will be a moment from now, to make up for the camera's delay. Small movements are left alone.
+function ahead(p, v, secs, most) {
+  const speed = Math.hypot(v.x, v.y), go = Math.min(most, speed * secs) * Math.max(0, Math.min(1, (speed - .05) / .15)) / (speed || 1);
+  return { x: p.x + v.x * go, y: p.y + v.y * go };
+}
 let lastSeen = 0;
 function onHands(list, t) {
-  let seen = list.map(d => { const l = d.points.map(([x, y]) => ({ x: 1 - x, y: y * asp })); return { l, sign: d.sign, open: openness(d), c: middle(l) }; });
+  let seen = list.map(d => { const l = d.points.map(([x, y]) => ({ x: 1 - x, y: y * asp })); return { l, side: d.side, sign: d.sign, open: openness(d), c: middle(l) }; });
   // The tracker sometimes reports one hand twice.
   seen = seen.filter((a, i) => !seen.slice(0, i).some(b => a.l.reduce((n, p, j) => n + D(p, b.l[j]), 0) / 21 < .35 * sizeOf(b.l)));
   if (seen.length) lastSeen = t;
   hint(t - lastSeen < 1200 ? HANDS_TIP : 'I can\u2019t see your hand. Hold it up to the camera.');
   // Match each detection to the nearest known hand, closest pairs first.
   const pairs = [];
-  seen.forEach(({ c }, i) => hands.forEach(h => pairs.push([D(c, h.c), i, h])));
+  seen.forEach(({ c, side }, i) => hands.forEach(h => {
+    // Compare with where the hand should be by now; a left hand rarely turns into a right one.
+    const ahead = Math.min(.12, (t - h.t) / 1000);
+    pairs.push([Math.hypot(c.x - h.c.x - h.vel[9].x * ahead, c.y - h.c.y - h.vel[9].y * ahead) + (side === h.side ? 0 : .08), i, h]);
+  }));
   const got = new Map();
   for (const [d, i, h] of pairs.sort((p, q) => p[0] - q[0])) if (d < .3 && !got.has(i) && ![...got.values()].includes(h)) got.set(i, h);
-  seen.forEach(({ l, sign, open, c }, i) => {
+  seen.forEach(({ l, side, sign, open, c }, i) => {
     let h = got.get(i);
-    if (!h) hands.push(h = { c, pts: l.map(p => ({ ...p })), show: l.map(p => ({ ...p })), open, up: open.map(v => v > .5), trails: TIPS.map(() => []), t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
+    if (!h) hands.push(h = { c, side, pts: l.map(p => ({ ...p })), vel: l.map(() => ({ x: 0, y: 0 })), now: l.map(p => ({ ...p })), show: l.map(p => ({ ...p })), open, up: open.map(v => v > .5), t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
     const dt = t - h.t, fresh = dt > 0 && dt < 260;
     const pace = fresh ? D(c, h.c) / dt * 1000 : 0;
     h.c = c;
-    const old = h.pts.map(p => ({ ...p }));
+    const old = h.now.map(p => ({ ...p })), secs = dt / 1000;
     h.pts.forEach((p, j) => {
-      const q = l[j];
-      // Steady when still, instant when fast.
-      const a = fresh ? Math.min(1, .35 + D(p, q) * 30) : 1;
-      p.x = a === 1 ? q.x : p.x + (q.x - p.x) * a; p.y = a === 1 ? q.y : p.y + (q.y - p.y) * a;
+      const q = l[j], v = h.vel[j];
+      if (!fresh) { p.x = q.x; p.y = q.y; v.x = v.y = 0; }
+      else { // One Euro filter: heavy smoothing when still, almost none when fast.
+        const a = blend(8, secs); v.x += ((q.x - p.x) / secs - v.x) * a; v.y += ((q.y - p.y) / secs - v.y) * a;
+        const b = blend(1.2 + 60 * Math.hypot(v.x, v.y), secs); p.x += (q.x - p.x) * b; p.y += (q.y - p.y) * b;
+      }
+      h.now[j] = ahead(p, v, .025, .02);
     });
-    TIPS.forEach((n, j) => { if (!fresh) h.trails[j] = []; h.trails[j].push({ x: h.pts[n].x, y: h.pts[n].y, t }); });
 
     // Read the whole hand: which fingers are out, and is it a fist?
-    const gap = D(l[4], l[8]) / sizeOf(l), pinching = gap < .5;
+    const gap = h.gap = D(l[4], l[8]) / sizeOf(l), pinching = gap < .5;
     // Average out flicker, and change a finger's state only on a clear reading.
     h.open = h.open.map((v, j) => fresh ? v + (open[j] - v) * .55 : open[j]);
     h.up = h.up.map((u, j) => u ? h.open[j] > -.4 : h.open[j] > .4);
@@ -185,15 +197,18 @@ function onHands(list, t) {
     // Two frames in a row must agree, so one bad reading never starts or drops a string.
     h.near = gap < .4 && !h.sign && h.out[1] ? h.near + 1 : 0;
     h.far = gap > .6 ? h.far + 1 : 0;
-    const px = (h.pts[4].x + h.pts[8].x) / 2, py = (h.pts[4].y + h.pts[8].y) / 2;
+    const px = (h.now[4].x + h.now[8].x) / 2, py = (h.now[4].y + h.now[8].y) / 2;
     if (h.grip) {
       if (h.far >= 2) { letGo(h.grip, t); h.grip = null; h.rest = t + 200; }
       else if (!h.far) drag(h.grip, px, py);
     } else if (h.near >= 2) h.grip = grip(px, py);
-    else if (fresh && !h.near && !h.sign && t > (h.rest || 0)) TIPS.forEach((n, j) => { if (h.out[j]) strum(old[n], h.pts[n], dt, t, () => hands.includes(h) && h.show[n], h, j); });
+    else if (fresh && !h.near && !h.sign && t > (h.rest || 0)) TIPS.forEach((n, j) => { if (h.out[j]) strum(old[n], h.now[n], dt, t, () => hands.includes(h) && h.show[n], h, j); });
     h.t = t;
   });
   dropLost(t);
+  const what = h => h.sign ? SIGNS[h.sign].doing : h.grip ? 'drawing' : h.fist ? 'resting' : 'ready';
+  const [a, b] = [...hands].sort((p, q) => p.c.x - q.c.x);
+  status(!a ? '' : b ? `Left hand ${what(a)}, right hand ${what(b)}` : `Hand ${what(a)}`);
 }
 function dropLost(t) {
   hands = hands.filter(h => { if (t - h.t < 500) return true; if (h.grip) letGo(h.grip, t); return false; });
@@ -339,6 +354,35 @@ function label(s) {
   if (big) { ctx.textAlign = 'center'; ctx.fillText(nameOf(s.midi), X((l.x + r.x) / 2), Y((l.y + r.y) / 2) - 18); }
   else { ctx.textAlign = 'left'; ctx.fillText(nameOf(s.midi), X(l.x) + 8, Y(l.y) - 10); }
 }
+// Hands sit behind the strings as soft, flat gloves, so they are never mistaken for something to play.
+const FINGERS = [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [17, 18, 19, 20]], AMBER = '#ffb27a';
+const glove = document.createElement('canvas').getContext('2d');
+function drawHands(dt, t) {
+  if (!hands.length) return;
+  const w = Math.ceil(W / 2), hgt = Math.ceil(H / 2), g = glove, ease = 1 - Math.exp(-dt / .012);
+  if (g.canvas.width !== w || g.canvas.height !== hgt) { g.canvas.width = w; g.canvas.height = hgt; } else g.clearRect(0, 0, w, hgt);
+  g.lineCap = g.lineJoin = 'round';
+  for (const h of hands) {
+    const late = Math.min(.07, (t - h.t) / 1000 + .01);
+    h.show.forEach((p, i) => { const q = ahead(h.pts[i], h.vel[i], late, .04); p.x += (q.x - p.x) * ease; p.y += (q.y - p.y) * ease; });
+    const size = sizeOf(h.show) * k / 2, path = (list, first) => list.forEach((n, i) => g[i || !first ? 'lineTo' : 'moveTo'](X(h.show[n].x) / 2, Y(h.show[n].y) / 2));
+    g.fillStyle = g.strokeStyle = h.grip ? AMBER : h.fist ? '#8a8088' : '#fff';
+    g.beginPath(); path([0, 1, 5, 9, 13, 17], true); g.closePath(); g.lineWidth = size * .26; g.fill(); g.stroke();
+    FINGERS.forEach((f, j) => { g.beginPath(); path(j ? f : [1, 2, 3, 4], true); g.lineWidth = size * (j ? .21 : .24); g.stroke(); });
+  }
+  ctx.globalAlpha = .17; ctx.drawImage(g.canvas, 0, 0, W, H); ctx.globalAlpha = 1;
+  ctx.strokeStyle = AMBER; ctx.lineWidth = 2.5;
+  for (const h of hands) {
+    if (h.sign || h.grip) continue;
+    // A flat ring marks each finger that can play.
+    TIPS.forEach((n, j) => { if (h.out[j]) { ctx.beginPath(); ctx.arc(X(h.show[n].x), Y(h.show[n].y), 9, 0, 7); ctx.stroke(); } });
+    // As thumb and index close, a circle fills between them: full means the pinch has caught.
+    if (h.out[1] && h.gap < .85) {
+      const x = X((h.show[4].x + h.show[8].x) / 2), y = Y((h.show[4].y + h.show[8].y) / 2), full = Math.min(1, (.85 - h.gap) / .45);
+      ctx.beginPath(); ctx.arc(x, y, 15, -1.571, -1.571 + 6.283 * full); ctx.stroke();
+    }
+  }
+}
 let last = 0;
 function draw() {
   requestAnimationFrame(draw);
@@ -348,6 +392,7 @@ function draw() {
   const dt = Math.min(50, t - last) / 1000; last = t;
   ctx.clearRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = ctx.lineJoin = 'round';
+  drawHands(dt, t);
   for (const s of strings) { moveString(s, dt, t); drawString(s, t); }
   drawRings(t);
   sparks = sparks.filter(p => t - p.born < p.life);
@@ -357,33 +402,7 @@ function draw() {
     ctx.beginPath(); ctx.moveTo(X(p.x), Y(p.y)); ctx.lineTo(X(p.x - p.vx * .035), Y(p.y - p.vy * .035)); ctx.stroke();
   }
   for (const h of hands) {
-    // Glide between camera readings, so the hand moves smoothly at any tracking speed.
-    const ease = 1 - Math.exp(-dt / .03);
-    h.show.forEach((p, i) => { p.x += (h.pts[i].x - p.x) * ease; p.y += (h.pts[i].y - p.y) * ease; });
-    // The whole hand: fingers that can play glow, folded ones stay dim.
-    for (const [a, b] of BONES) {
-      const j = Math.ceil(b / 4) - 1, palm = a === 0 || b - a !== 1, lit = !palm && !h.sign && (h.grip ? j < 2 : h.out[j]);
-      ctx.strokeStyle = lit ? '#ffb27a' : '#ffffff59'; ctx.lineWidth = lit ? 4 : 2.5;
-      ctx.beginPath(); ctx.moveTo(X(h.show[a].x), Y(h.show[a].y)); ctx.lineTo(X(h.show[b].x), Y(h.show[b].y)); ctx.stroke();
-    }
-    ctx.fillStyle = '#ffffffa6';
-    for (const p of h.show) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 3, 0, 7); ctx.fill(); }
-    TIPS.forEach((n, j) => {
-      const tr = h.trails[j] = h.trails[j].filter(q => t - q.t < 260);
-      if (!h.out[j] || h.grip || h.sign) return;
-      for (let i = 1; i < tr.length; i++) {
-        const a = tr[i - 1], b = tr[i];
-        if (D(a, b) / Math.max(1, b.t - a.t) * 1000 < .35) continue;
-        ctx.globalAlpha = Math.max(0, 1 - (t - b.t) / 260); ctx.strokeStyle = '#ffb27a'; ctx.lineWidth = 4;
-        ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(b.x), Y(b.y)); ctx.stroke();
-      }
-      dot(X(h.show[n].x), Y(h.show[n].y), 14, '#ffb27a', 1);
-    });
-    if (!h.sign) {
-      ctx.font = 'italic 18px Newsreader, Georgia, serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
-      ctx.fillText(h.grip ? 'Drawing' : h.fist ? 'Resting' : 'Ready', X(h.show[0].x), Y(h.show[0].y) + 28);
-      continue;
-    }
+    if (!h.sign) continue;
     // The ring fills while a hand sign is held.
     const cx = X(h.c.x), cy = Y(h.c.y), done = h.done ? 1 : Math.min(1, (t - h.signAt) / HOLD);
     ctx.lineWidth = 6; ctx.strokeStyle = '#ffffff40'; ctx.beginPath(); ctx.arc(cx, cy, 54, 0, 7); ctx.stroke();
@@ -445,7 +464,7 @@ function stopCam() {
   if (stream) stream.getTracks().forEach(x => x.stop());
   stream = null; cam.srcObject = null; cam.hidden = true; $('stop').hidden = true; $('intro').hidden = false;
   hint(MOUSE_TIP); $('tip').className = '';
-  dropLost(Infinity); fit();
+  dropLost(Infinity); status(''); fit();
 }
 
 // ---------- controls ----------
