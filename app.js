@@ -109,16 +109,16 @@ function pluck(s, at, speed, t) {
   }
 }
 // Did a point moving p -> q cross a string? Speed is in picture widths per second.
-// The fingers of one hand crossing together count as one pluck, not five.
+// Fingers of one hand crossing the same way, one after another, count as one pluck, not five.
 function strum(p, q, dt, t, hand = null, finger = 0) {
   const rx = q.x - p.x, ry = q.y - p.y, speed = Math.hypot(rx, ry) / dt * 1000;
   if (speed < .12) return;
   for (const s of strings) {
-    if (t < s.quiet || t - s.hit < (hand && s.hand === hand && s.finger !== finger ? 220 : 90)) continue;
+    if (t < s.quiet || t - s.hit < 90) continue;
     const sx = s.b.x - s.a.x, sy = s.b.y - s.a.y, c = rx * sy - ry * sx;
-    if (Math.abs(c) < 1e-9) continue;
+    if (Math.abs(c) < 1e-9 || (hand && s.hand === hand && s.finger !== finger && s.way === Math.sign(c) && t - s.hit < 400)) continue;
     const u = ((s.a.x - p.x) * sy - (s.a.y - p.y) * sx) / c, w = ((s.a.x - p.x) * ry - (s.a.y - p.y) * rx) / c;
-    if (u > 0 && u <= 1 && w >= 0 && w <= 1) { s.hand = hand; s.finger = finger; pluck(s, w, speed, t); }
+    if (u > 0 && u <= 1 && w >= 0 && w <= 1) { s.hand = hand; s.finger = finger; s.way = Math.sign(c); pluck(s, w, speed, t); }
   }
 }
 
@@ -132,7 +132,7 @@ const middle = l => ({ x: l.reduce((n, p) => n + p.x, 0) / 21, y: l.reduce((n, p
 const sizeOf = l => Math.max(D(l[0], l[9]), D(l[5], l[17]) * 1.3) || 1;
 // Each finger from thumb to little: above 0 is open, below 0 is folded, and about 1 either way is certain.
 const limit = v => Math.max(-2, Math.min(2, v));
-const openness = d => [limit(Math.min((d.thumb[0] - 1.08) / .1, (d.thumb[1] - .42) / .06)), ...d.straight.map(v => limit((v - .51) / .06))];
+const openness = d => [limit(Math.min((d.thumb[0] - 1.08) / .1, (d.thumb[1] - .42) / .06)), ...d.straight.map(v => limit((v - .545) / .04))];
 let lastSeen = 0;
 function onHands(list, t) {
   let seen = list.map(d => { const l = d.points.map(([x, y]) => ({ x: 1 - x, y: y * asp })); return { l, sign: d.sign, open: openness(d), c: middle(l) }; });
@@ -147,7 +147,7 @@ function onHands(list, t) {
   for (const [d, i, h] of pairs.sort((p, q) => p[0] - q[0])) if (d < .3 && !got.has(i) && ![...got.values()].includes(h)) got.set(i, h);
   seen.forEach(({ l, sign, open, c }, i) => {
     let h = got.get(i);
-    if (!h) hands.push(h = { c, pts: l.map(p => ({ ...p })), show: l.map(p => ({ ...p })), open, up: open.map(v => v > 0), trails: TIPS.map(() => []), t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
+    if (!h) hands.push(h = { c, pts: l.map(p => ({ ...p })), show: l.map(p => ({ ...p })), open, up: open.map(v => v > .5), trails: TIPS.map(() => []), t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
     const dt = t - h.t, fresh = dt > 0 && dt < 260;
     const pace = fresh ? D(c, h.c) / dt * 1000 : 0;
     h.c = c;
@@ -164,11 +164,12 @@ function onHands(list, t) {
     const gap = D(l[4], l[8]) / sizeOf(l), pinching = gap < .5;
     // Average out flicker, and change a finger's state only on a clear reading.
     h.open = h.open.map((v, j) => fresh ? v + (open[j] - v) * .55 : open[j]);
-    h.up = h.up.map((u, j) => u ? h.open[j] > -.7 : h.open[j] > .7);
+    h.up = h.up.map((u, j) => u ? h.open[j] > -.4 : h.open[j] > .4);
     const curled = !h.up.slice(1).includes(true);
     h.fist = curled || sign === 'Closed_Fist';
     h.out = h.up.map((u, j) => u && !h.fist && !(j === 0 && pinching));
-    if (sign === 'Thumb_Down' && !curled) sign = '';
+    // One loosely curled finger is fine, an open hand is not.
+    if (sign === 'Thumb_Down' && h.up.slice(1).filter(Boolean).length > 1) sign = '';
 
     if (SIGNS[sign] && !h.grip) {
       if (sign !== h.sign || (h.signSeen !== h.t && t - h.signSeen > 400)) { h.sign = sign; h.signAt = t; h.done = false; }
