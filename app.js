@@ -235,7 +235,7 @@ cv.onpointerup = cv.onpointercancel = e => {
 // ---------- drawing ----------
 function fit() {
   const d = Math.min(1.5, devicePixelRatio || 1);
-  W = innerWidth; H = innerHeight; cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  W = innerWidth || 1280; H = innerHeight || 720; // a hidden tab reports 0 cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
   if (cam.hidden) setAsp(H / W);
   k = Math.max(W, H / asp); ox = (W - k) / 2; oy = (H - k * asp) / 2;
 }
@@ -501,7 +501,7 @@ addEventListener('resize', fit);
 fit();
 let old = null; try { old = JSON.parse(localStorage.airstring); } catch {}
 if (old) { $('key').value = old.key; $('scale').value = old.scale; }
-if (old && old.strings.length) { strings = old.strings.map(q => newString(q[0], q[1] * asp / old.asp, q[2], q[3] * asp / old.asp)); } else harp();
+if (old && old.strings.length && old.asp > 0 && old.strings.flat().every(Number.isFinite)) { strings = old.strings.map(q => newString(q[0], q[1] * asp / old.asp, q[2], q[3] * asp / old.asp)); } else harp();
 retune(); say(''); past = [];
 requestAnimationFrame(draw);
 startWorker();
