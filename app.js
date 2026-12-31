@@ -6,7 +6,7 @@ const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SCALES = { chromatic: [0,1,2,3,4,5,6,7,8,9,10,11], major: [0,2,4,5,7,9,11], minor: [0,2,3,5,7,8,10], penta: [0,2,4,7,9] };
 const MOUSE_TIP = 'Mouse: drag to draw, sweep across to pluck, drag an end to retune';
-const HANDS_TIP = 'Pinch thumb and index to draw. Sweep your index finger to pluck. Hold \u270c\ufe0f to undo, \ud83d\udc4e to clear.';
+const HANDS_TIP = 'Pinch thumb and index to draw. Sweep any open finger to pluck. Make a fist to rest. Hold \u270c\ufe0f to undo, \ud83d\udc4e to clear.';
 const MIN_LEN = .035, GRAB = .035;
 let W = 1, H = 1, asp = .5625, k = 1, ox = 0, oy = 0;
 let strings = [], sparks = [], hands = [], nextId = 1;
@@ -108,45 +108,59 @@ function pluck(s, at, speed, t) {
   }
 }
 // Did a point moving p -> q cross a string? Speed is in picture widths per second.
-function strum(p, q, dt, t, own) {
+// The fingers of one hand crossing together count as one pluck, not five.
+function strum(p, q, dt, t, hand = null, finger = 0) {
   const rx = q.x - p.x, ry = q.y - p.y, speed = Math.hypot(rx, ry) / dt * 1000;
   if (speed < .12) return;
   for (const s of strings) {
-    if (s === own || t < s.quiet || t - s.hit < 90) continue;
+    if (t < s.quiet || t - s.hit < (hand && s.hand === hand && s.finger !== finger ? 220 : 90)) continue;
     const sx = s.b.x - s.a.x, sy = s.b.y - s.a.y, c = rx * sy - ry * sx;
     if (Math.abs(c) < 1e-9) continue;
     const u = ((s.a.x - p.x) * sy - (s.a.y - p.y) * sx) / c, w = ((s.a.x - p.x) * ry - (s.a.y - p.y) * rx) / c;
-    if (u > 0 && u <= 1 && w >= 0 && w <= 1) pluck(s, w, speed, t);
+    if (u > 0 && u <= 1 && w >= 0 && w <= 1) { s.hand = hand; s.finger = finger; pluck(s, w, speed, t); }
   }
 }
 
 // ---------- hands ----------
 // Hand signs, held still for a moment.
 const HOLD = 700, SIGNS = { Thumb_Down: { name: 'Clear', run: () => clear() }, Victory: { name: 'Undo', run: () => undo() } };
+const TIPS = [4, 8, 12, 16, 20];
+const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
+const D = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+const middle = l => ({ x: l.reduce((n, p) => n + p.x, 0) / 21, y: l.reduce((n, p) => n + p.y, 0) / 21 });
+const sizeOf = l => Math.max(D(l[0], l[9]), D(l[5], l[17]) * 1.3) || 1;
 let lastSeen = 0;
 function onHands(list, t) {
-  const seen = list.map(d => ({ sign: d.sign, l: d.points.map(([x, y]) => ({ x: 1 - x, y: y * asp })) }));
+  let seen = list.map(d => { const l = d.points.map(([x, y]) => ({ x: 1 - x, y: y * asp })); return { l, sign: d.sign, out: d.straight.map(v => v > .5), c: middle(l) }; });
+  // The tracker sometimes reports one hand twice.
+  seen = seen.filter((a, i) => !seen.slice(0, i).some(b => a.l.reduce((n, p, j) => n + D(p, b.l[j]), 0) / 21 < .35 * sizeOf(b.l)));
   if (seen.length) lastSeen = t;
   hint(t - lastSeen < 1200 ? HANDS_TIP : 'I can\u2019t see your hand. Hold it up to the camera.');
   // Match each detection to the nearest known hand, closest pairs first.
   const pairs = [];
-  seen.forEach(({ l }, i) => hands.forEach(h => pairs.push([Math.hypot(l[9].x - h.c.x, l[9].y - h.c.y), i, h])));
+  seen.forEach(({ c }, i) => hands.forEach(h => pairs.push([D(c, h.c), i, h])));
   const got = new Map();
   for (const [d, i, h] of pairs.sort((p, q) => p[0] - q[0])) if (d < .3 && !got.has(i) && ![...got.values()].includes(h)) got.set(i, h);
-  seen.forEach(({ l, sign }, i) => {
+  seen.forEach(({ l, sign, out, c }, i) => {
     let h = got.get(i);
-    if (!h) hands.push(h = { c: l[9], thumb: {}, index: {}, trail: [], t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
+    if (!h) hands.push(h = { c, pts: l.map(p => ({ ...p })), trails: TIPS.map(() => []), t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
     const dt = t - h.t, fresh = dt > 0 && dt < 260;
-    const pace = fresh ? Math.hypot(l[9].x - h.c.x, l[9].y - h.c.y) / dt * 1000 : 0;
-    h.c = l[9];
-    const old = { ...h.index };
-    for (const [p, q] of [[h.thumb, l[4]], [h.index, l[8]]]) {
+    const pace = fresh ? D(c, h.c) / dt * 1000 : 0;
+    h.c = c;
+    const old = h.pts.map(p => ({ ...p }));
+    h.pts.forEach((p, j) => {
+      const q = l[j];
       // Steady when still, instant when fast.
-      const a = fresh ? Math.min(1, .35 + Math.hypot(q.x - p.x, q.y - p.y) * 30) : 1;
+      const a = fresh ? Math.min(1, .35 + D(p, q) * 30) : 1;
       p.x = a === 1 ? q.x : p.x + (q.x - p.x) * a; p.y = a === 1 ? q.y : p.y + (q.y - p.y) * a;
-    }
-    if (!fresh) h.trail = [];
-    h.trail.push({ x: h.index.x, y: h.index.y, t });
+    });
+    TIPS.forEach((n, j) => { if (!fresh) h.trails[j] = []; h.trails[j].push({ x: h.pts[n].x, y: h.pts[n].y, t }); });
+
+    // Read the whole hand: which fingers are out, and is it a fist?
+    const gap = D(l[4], l[8]) / sizeOf(l), curled = !out.includes(true);
+    h.fist = curled || sign === 'Closed_Fist';
+    h.out = [gap > .6 && !h.fist, ...out.map(o => o && !h.fist)];
+    if (sign === 'Thumb_Down' && !curled) sign = '';
 
     if (SIGNS[sign] && !h.grip) {
       if (sign !== h.sign || (h.signSeen !== h.t && t - h.signSeen > 400)) { h.sign = sign; h.signAt = t; h.done = false; }
@@ -155,17 +169,15 @@ function onHands(list, t) {
       if (!h.done && t - h.signAt > HOLD) { h.done = true; SIGNS[sign].run(); say(SIGNS[sign].name); }
     } else if (t - h.signSeen > 400) h.sign = '';
 
-    const D = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
-    const gap = D(l[4], l[8]) / (Math.max(D(l[0], l[9]), D(l[5], l[17]) * 1.3) || 1);
     // Two frames in a row must agree, so one bad reading never starts or drops a string.
-    h.near = gap < .4 && !h.sign && sign !== 'Closed_Fist' ? h.near + 1 : 0;
+    h.near = gap < .4 && !h.sign && h.out[1] ? h.near + 1 : 0;
     h.far = gap > .6 ? h.far + 1 : 0;
-    const px = (h.thumb.x + h.index.x) / 2, py = (h.thumb.y + h.index.y) / 2;
+    const px = (h.pts[4].x + h.pts[8].x) / 2, py = (h.pts[4].y + h.pts[8].y) / 2;
     if (h.grip) {
       if (h.far >= 2) { letGo(h.grip, t); h.grip = null; h.rest = t + 200; }
       else if (!h.far) drag(h.grip, px, py);
     } else if (h.near >= 2) h.grip = grip(px, py);
-    else if (fresh && !h.near && t > (h.rest || 0)) strum(old, h.index, dt, t);
+    else if (fresh && !h.near && !h.sign && t > (h.rest || 0)) TIPS.forEach((n, j) => { if (h.out[j]) strum(old[n], h.pts[n], dt, t, h, j); });
     h.t = t;
   });
   dropLost(t);
@@ -248,15 +260,30 @@ function draw(t) {
     ctx.fillRect(X(p.x) - 1, Y(p.y) - 1, 2.2, 2.2);
   }
   for (const h of hands) {
-    h.trail = h.trail.filter(q => t - q.t < 260);
-    for (let i = 1; i < h.trail.length; i++) {
-      const a = h.trail[i - 1], b = h.trail[i];
-      if (Math.hypot(b.x - a.x, b.y - a.y) / Math.max(1, b.t - a.t) * 1000 < .35) continue;
-      ctx.globalAlpha = Math.max(0, 1 - (t - b.t) / 260); ctx.strokeStyle = '#ffb27a'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(b.x), Y(b.y)); ctx.stroke();
+    // The whole hand: fingers that can play glow, curled ones stay dim.
+    for (const [a, b] of BONES) {
+      const j = Math.ceil(b / 4) - 1, palm = a === 0 || b - a !== 1, lit = !palm && !h.sign && (h.grip ? j < 2 : h.out[j]);
+      ctx.strokeStyle = lit ? '#ffb27a' : '#ffffff59'; ctx.lineWidth = lit ? 4 : 2.5;
+      ctx.beginPath(); ctx.moveTo(X(h.pts[a].x), Y(h.pts[a].y)); ctx.lineTo(X(h.pts[b].x), Y(h.pts[b].y)); ctx.stroke();
     }
-    ctx.globalAlpha = 1;
-    if (!h.sign) { dot(X(h.index.x), Y(h.index.y), 16, '#ffb27a', 1); continue; }
+    ctx.fillStyle = '#ffffffa6';
+    for (const p of h.pts) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 3, 0, 7); ctx.fill(); }
+    TIPS.forEach((n, j) => {
+      const tr = h.trails[j] = h.trails[j].filter(q => t - q.t < 260);
+      if (!h.out[j] || h.grip || h.sign) return;
+      for (let i = 1; i < tr.length; i++) {
+        const a = tr[i - 1], b = tr[i];
+        if (D(a, b) / Math.max(1, b.t - a.t) * 1000 < .35) continue;
+        ctx.globalAlpha = Math.max(0, 1 - (t - b.t) / 260); ctx.strokeStyle = '#ffb27a'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(b.x), Y(b.y)); ctx.stroke();
+      }
+      dot(X(h.pts[n].x), Y(h.pts[n].y), 14, '#ffb27a', 1);
+    });
+    if (!h.sign) {
+      ctx.font = 'italic 18px Newsreader, Georgia, serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+      ctx.fillText(h.grip ? 'Drawing' : h.fist ? 'Resting' : 'Ready', X(h.pts[0].x), Y(h.pts[0].y) + 28);
+      continue;
+    }
     // The ring fills while a hand sign is held.
     const cx = X(h.c.x), cy = Y(h.c.y), done = h.done ? 1 : Math.min(1, (t - h.signAt) / HOLD);
     ctx.lineWidth = 6; ctx.strokeStyle = '#ffffff40'; ctx.beginPath(); ctx.arc(cx, cy, 54, 0, 7); ctx.stroke();

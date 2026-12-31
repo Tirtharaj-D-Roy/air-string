@@ -9,8 +9,9 @@ A musical instrument you play in the air. Pinch to draw a string of light on you
 | Action | With your hands | With a mouse |
 | --- | --- | --- |
 | Draw a string | Pinch thumb and index finger, pull, let go | Drag |
-| Play a note | Sweep your index finger across a string | Sweep across it |
+| Play a note | Sweep any open finger across a string | Sweep across it |
 | Retune | Pinch one end and stretch it | Drag one end |
+| Rest your hand | Make a fist: it won't draw or play | |
 | Delete one | Shrink it to almost nothing | Same |
 | Undo | Hold a peace sign ✌️ | Undo button or Z |
 | Clear the screen | Hold a thumbs down 👎 | Clear button |
@@ -22,7 +23,7 @@ A faster sweep is louder. Choose a key and scale to make every string land on a 
 ## How it works
 
 - `tracker.js` runs MediaPipe hand tracking in a Web Worker, so drawing stays smooth.
-- `app.js` turns the thumb and index finger into pinches and plucks, acts on the hand signs, draws the strings on a canvas, and plays piano recordings with the Web Audio API.
+- `app.js` reads the 21 points on each hand to tell which fingers are open, turns that into pinches, plucks and hand signs, draws the strings on a canvas, and plays piano recordings with the Web Audio API.
 - Everything runs in the browser. The camera picture is never uploaded.
 
 There is no build step. To run it locally:
