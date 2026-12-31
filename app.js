@@ -262,6 +262,8 @@ function label(s) {
 let last = 0;
 function draw(t) {
   requestAnimationFrame(draw);
+  // Fast screens would redraw up to 240 times a second and take the graphics chip away from hand tracking.
+  if (t - last < 12) return;
   const dt = Math.min(50, t - last) / 1000; last = t;
   ctx.clearRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = ctx.lineJoin = 'round';
@@ -322,20 +324,22 @@ function startWorker() {
     if (d.type === 'progress' && !ready && !$('msg').textContent.startsWith('The camera')) msg(d.part < 1 ? `Loading hand tracking, ${Math.round(d.part * 100)}%` : 'Starting hand tracking');
     if (d.type === 'ready') { ready = true; if (stream) playing(); else if (/^(Load|Start)/.test($('msg').textContent)) msg('Hand tracking is ready.'); }
     if (d.type === 'error') fail(d.message);
-    if (d.type === 'hands') { busy = false; if (stream) onHands(d.hands, d.t); }
+    if (d.type === 'hands') { busy = false; if (stream) onHands(d.hands, d.t); look(); }
   };
 }
 function playing() { msg(''); $('intro').hidden = true; lastSeen = performance.now(); hint(HANDS_TIP); $('tip').className = 'on'; }
 let sent = -1, sentAt = 0;
-function feed() {
-  if (!stream) return;
-  if (ready && !busy && cam.readyState >= 2 && cam.currentTime !== sent && (performance.now() - lastSeen < 2000 || performance.now() - sentAt > 100)) {
+function look() {
+  if (stream && ready && !busy && cam.readyState >= 2 && cam.currentTime !== sent && (performance.now() - lastSeen < 2000 || performance.now() - sentAt > 100)) {
     // A smaller copy tracks about twice as fast. With no hand in view, look only ten times a second.
     busy = true; sent = cam.currentTime;
     const t = sentAt = performance.now(), s = Math.min(1, 640 / Math.max(cam.videoWidth, cam.videoHeight));
     createImageBitmap(cam, { resizeWidth: Math.round(cam.videoWidth * s), resizeHeight: Math.round(cam.videoHeight * s), resizeQuality: 'medium' }).then(frame => worker.postMessage({ frame, t }, [frame])).catch(() => { busy = false; });
   }
-  requestAnimationFrame(feed);
+}
+function feed() {
+  if (!stream) return;
+  look(); requestAnimationFrame(feed);
 }
 async function startCam() {
   wakeAudio(); $('go').disabled = true; msg('Waiting for your camera');
