@@ -5,7 +5,8 @@ const cv = $('stage'), ctx = cv.getContext('2d'), cam = $('cam');
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SCALES = { chromatic: [0,1,2,3,4,5,6,7,8,9,10,11], major: [0,2,4,5,7,9,11], minor: [0,2,3,5,7,8,10], penta: [0,2,4,7,9] };
-const TIPS = [4, 8, 12, 16, 20], TIP_COLORS = ['#ff9a4d', '#ff5c7e', '#c47bff', '#66d9ff', '#ffffff'];
+const MOUSE_TIP = 'Mouse: drag to draw, sweep across to pluck, drag an end to retune';
+const HANDS_TIP = 'Pinch thumb and index to draw. Sweep your index finger to pluck. Hold \u270c\ufe0f to undo, \ud83d\udc4e to clear.';
 const MIN_LEN = .035, GRAB = .035;
 let W = 1, H = 1, asp = .5625, k = 1, ox = 0, oy = 0;
 let strings = [], sparks = [], hands = [], nextId = 1;
@@ -61,6 +62,15 @@ const newString = (ax, ay, bx, by) => {
   s.midi = snap(rawPitch(len(s))); return s;
 };
 const say = t => { $('now').textContent = t; };
+const hint = t => { if ($('tip').textContent !== t) $('tip').textContent = t; };
+
+// Every change can be undone. Heights are kept as a share of the picture, whatever its shape.
+let past = [];
+function remember() {
+  if (strings.some(s => s.held)) return false;
+  past.push(strings.map(s => [s.a.x, s.a.y / asp, s.b.x, s.b.y / asp])); if (past.length > 50) past.shift();
+  return true;
+}
 
 // A "grip" is one end of one string, held by a pinch or a mouse button.
 function grip(x, y) {
@@ -69,7 +79,8 @@ function grip(x, y) {
     const q = Math.hypot(s[e].x - x, s[e].y - y);
     if (q < d && s.held !== e) { d = q; best = { s, e }; }
   }
-  if (!best) { const s = newString(x, y, x, y); strings.push(s); best = { s, e: 'b' }; }
+  const kept = remember();
+  if (!best) { const s = newString(x, y, x, y); strings.push(s); best = { s, e: 'b', tap: kept }; }
   best.s.held = best.e;
   return best;
 }
@@ -81,7 +92,7 @@ function drag(g, x, y) {
 }
 function letGo(g, t) {
   const s = g.s; s.held = 0;
-  if (len(s) < MIN_LEN) { strings = strings.filter(q => q !== s); say(''); }
+  if (len(s) < MIN_LEN) { strings = strings.filter(q => q !== s); say(''); if (g.tap) past.pop(); }
   else { s.quiet = t + 350; if (s.voice) bend(s, s.midi); else pluck(s, .5, .3, t); }
   save();
 }
@@ -110,45 +121,57 @@ function strum(p, q, dt, t, own) {
 }
 
 // ---------- hands ----------
+// Hand signs, held still for a moment.
+const HOLD = 700, SIGNS = { Thumb_Down: { name: 'Clear', run: () => clear() }, Victory: { name: 'Undo', run: () => undo() } };
+let lastSeen = 0;
 function onHands(list, t) {
-  const seen = list.map(l => l.map(([x, y]) => ({ x: 1 - x, y: y * asp })));
+  const seen = list.map(d => ({ sign: d.sign, l: d.points.map(([x, y]) => ({ x: 1 - x, y: y * asp })) }));
+  if (seen.length) lastSeen = t;
+  hint(t - lastSeen < 1200 ? HANDS_TIP : 'I can\u2019t see your hand. Hold it up to the camera.');
   // Match each detection to the nearest known hand, closest pairs first.
   const pairs = [];
-  seen.forEach((l, i) => hands.forEach(h => pairs.push([Math.hypot(l[9].x - h.c.x, l[9].y - h.c.y), i, h])));
+  seen.forEach(({ l }, i) => hands.forEach(h => pairs.push([Math.hypot(l[9].x - h.c.x, l[9].y - h.c.y), i, h])));
   const got = new Map();
   for (const [d, i, h] of pairs.sort((p, q) => p[0] - q[0])) if (d < .3 && !got.has(i) && ![...got.values()].includes(h)) got.set(i, h);
-  seen.forEach((l, i) => {
+  seen.forEach(({ l, sign }, i) => {
     let h = got.get(i);
-    if (!h) hands.push(h = { c: l[9], tips: TIPS.map(() => ({ trail: [] })), t: 0, grip: null, near: 0 });
-    const dt = t - h.t, fresh = dt > 0 && dt < 160;
+    if (!h) hands.push(h = { c: l[9], thumb: {}, index: {}, trail: [], t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
+    const dt = t - h.t, fresh = dt > 0 && dt < 260;
+    const pace = fresh ? Math.hypot(l[9].x - h.c.x, l[9].y - h.c.y) / dt * 1000 : 0;
     h.c = l[9];
-    const old = h.tips.map(p => ({ x: p.x, y: p.y }));
-    TIPS.forEach((n, j) => {
-      const p = h.tips[j], q = l[n];
-      if (!fresh) { p.x = q.x; p.y = q.y; p.trail = []; }
-      else { // steady when still, instant when fast
-        const a = Math.min(1, .35 + Math.hypot(q.x - p.x, q.y - p.y) * 30);
-        p.x += (q.x - p.x) * a; p.y += (q.y - p.y) * a;
-      }
-      p.trail.push({ x: p.x, y: p.y, t });
-    });
+    const old = { ...h.index };
+    for (const [p, q] of [[h.thumb, l[4]], [h.index, l[8]]]) {
+      // Steady when still, instant when fast.
+      const a = fresh ? Math.min(1, .35 + Math.hypot(q.x - p.x, q.y - p.y) * 30) : 1;
+      p.x = a === 1 ? q.x : p.x + (q.x - p.x) * a; p.y = a === 1 ? q.y : p.y + (q.y - p.y) * a;
+    }
+    if (!fresh) h.trail = [];
+    h.trail.push({ x: h.index.x, y: h.index.y, t });
+
+    if (SIGNS[sign] && !h.grip) {
+      if (sign !== h.sign || (h.signSeen !== h.t && t - h.signSeen > 400)) { h.sign = sign; h.signAt = t; h.done = false; }
+      if (pace > .3 && !h.done) h.signAt = t;
+      h.signSeen = t;
+      if (!h.done && t - h.signAt > HOLD) { h.done = true; SIGNS[sign].run(); say(SIGNS[sign].name); }
+    } else if (t - h.signSeen > 400) h.sign = '';
+
     const D = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
-    const size = Math.max(D(l[0], l[9]), D(l[5], l[17]) * 1.3) || 1;
-    const ti = D(l[4], l[8]) / size, tm = D(l[4], l[12]) / size;
-    // All three fingertips must meet to start; both must part to let go.
-    h.near = ti < .38 && tm < .42 ? h.near + 1 : 0;
-    const px = (h.tips[0].x + h.tips[1].x + h.tips[2].x) / 3, py = (h.tips[0].y + h.tips[1].y + h.tips[2].y) / 3;
+    const gap = D(l[4], l[8]) / (Math.max(D(l[0], l[9]), D(l[5], l[17]) * 1.3) || 1);
+    // Two frames in a row must agree, so one bad reading never starts or drops a string.
+    h.near = gap < .4 && !h.sign && sign !== 'Closed_Fist' ? h.near + 1 : 0;
+    h.far = gap > .6 ? h.far + 1 : 0;
+    const px = (h.thumb.x + h.index.x) / 2, py = (h.thumb.y + h.index.y) / 2;
     if (h.grip) {
-      if (Math.min(ti, tm) > .52) { letGo(h.grip, t); h.grip = null; h.rest = t + 200; }
-      else drag(h.grip, px, py);
+      if (h.far >= 2) { letGo(h.grip, t); h.grip = null; h.rest = t + 200; }
+      else if (!h.far) drag(h.grip, px, py);
     } else if (h.near >= 2) h.grip = grip(px, py);
-    else if (fresh && !h.near && t > (h.rest || 0)) h.tips.forEach((p, j) => strum(old[j], p, dt, t));
+    else if (fresh && !h.near && t > (h.rest || 0)) strum(old, h.index, dt, t);
     h.t = t;
   });
   dropLost(t);
 }
 function dropLost(t) {
-  hands = hands.filter(h => { if (t - h.t < 300) return true; if (h.grip) letGo(h.grip, t); return false; });
+  hands = hands.filter(h => { if (t - h.t < 500) return true; if (h.grip) letGo(h.grip, t); return false; });
 }
 
 // ---------- mouse and touch ----------
@@ -224,16 +247,22 @@ function draw(t) {
     ctx.fillStyle = `hsl(${p.h} 100% 82% / ${1 - (t - p.born) / p.life})`;
     ctx.fillRect(X(p.x) - 1, Y(p.y) - 1, 2.2, 2.2);
   }
-  for (const h of hands) h.tips.forEach((p, j) => {
-    p.trail = p.trail.filter(q => t - q.t < 260);
-    for (let i = 1; i < p.trail.length; i++) {
-      const a = p.trail[i - 1], b = p.trail[i], v = Math.hypot(b.x - a.x, b.y - a.y) / Math.max(1, b.t - a.t) * 1000;
-      if (v < .35) continue;
-      ctx.globalAlpha = Math.max(0, 1 - (t - b.t) / 260); ctx.strokeStyle = TIP_COLORS[j]; ctx.lineWidth = 3;
+  for (const h of hands) {
+    h.trail = h.trail.filter(q => t - q.t < 260);
+    for (let i = 1; i < h.trail.length; i++) {
+      const a = h.trail[i - 1], b = h.trail[i];
+      if (Math.hypot(b.x - a.x, b.y - a.y) / Math.max(1, b.t - a.t) * 1000 < .35) continue;
+      ctx.globalAlpha = Math.max(0, 1 - (t - b.t) / 260); ctx.strokeStyle = '#ffb27a'; ctx.lineWidth = 4;
       ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(b.x), Y(b.y)); ctx.stroke();
     }
-    dot(X(p.x), Y(p.y), 11, TIP_COLORS[j], 1);
-  });
+    ctx.globalAlpha = 1;
+    if (!h.sign) { dot(X(h.index.x), Y(h.index.y), 16, '#ffb27a', 1); continue; }
+    // The ring fills while a hand sign is held.
+    const cx = X(h.c.x), cy = Y(h.c.y), done = h.done ? 1 : Math.min(1, (t - h.signAt) / HOLD);
+    ctx.lineWidth = 6; ctx.strokeStyle = '#ffffff40'; ctx.beginPath(); ctx.arc(cx, cy, 54, 0, 7); ctx.stroke();
+    ctx.strokeStyle = '#ffb27a'; ctx.beginPath(); ctx.arc(cx, cy, 54, -1.571, -1.571 + 6.283 * done); ctx.stroke();
+    ctx.font = 'italic 24px Newsreader, Georgia, serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.fillText(SIGNS[h.sign].name, cx, cy + 8);
+  }
   ctx.globalCompositeOperation = 'source-over';
   strings.forEach(label);
 }
@@ -253,7 +282,7 @@ function startWorker() {
     if (d.type === 'hands') { busy = false; if (stream) onHands(d.hands, d.t); }
   };
 }
-function playing() { msg(''); $('intro').hidden = true; $('tip').textContent = 'Pinch thumb, index and middle finger to draw. Open your hand and sweep to pluck.'; }
+function playing() { msg(''); $('intro').hidden = true; lastSeen = performance.now(); hint(HANDS_TIP); $('tip').className = 'on'; }
 let sent = -1;
 function feed() {
   if (!stream) return;
@@ -285,15 +314,18 @@ async function startCam() {
 function stopCam() {
   if (stream) stream.getTracks().forEach(x => x.stop());
   stream = null; cam.srcObject = null; cam.hidden = true; $('stop').hidden = true; $('intro').hidden = false;
-  $('tip').textContent = 'Mouse: drag to draw, sweep across to pluck, drag an end to retune';
+  hint(MOUSE_TIP); $('tip').className = '';
   dropLost(Infinity); fit();
 }
 
 // ---------- controls ----------
 $('key').innerHTML = NAMES.map((n, i) => `<option value="${i}">${n}</option>`).join('');
 const retune = () => { for (const s of strings) if (!s.held) s.midi = snap(rawPitch(len(s))); $('key').disabled = $('scale').value === 'chromatic'; save(); };
-const clear = () => { strings = strings.filter(s => s.held); say(''); save(); };
-const undo = () => { const i = strings.findLastIndex(s => !s.held); if (i >= 0) strings.splice(i, 1); say(''); save(); };
+const clear = () => { if (strings.some(s => !s.held)) remember(); strings = strings.filter(s => s.held); say(''); save(); };
+const undo = () => {
+  if (!past.length || strings.some(s => s.held)) return;
+  strings = past.pop().map(q => newString(q[0], q[1] * asp, q[2], q[3] * asp)); say(''); save();
+};
 function harp() {
   clear();
   const root = +$('key').value, notes = [];
@@ -313,7 +345,7 @@ fit();
 let old = null; try { old = JSON.parse(localStorage.airstring); } catch {}
 if (old) { $('key').value = old.key; $('scale').value = old.scale; }
 if (old && old.strings.length) { strings = old.strings.map(q => newString(q[0], q[1] * asp / old.asp, q[2], q[3] * asp / old.asp)); } else harp();
-retune(); say('');
+retune(); say(''); past = [];
 requestAnimationFrame(draw);
 startWorker();
 }

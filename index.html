@@ -42,10 +42,10 @@ h1{font:400 clamp(44px,8vw,64px)/1 Newsreader,Georgia,serif;margin:0 0 12px;lett
 </section>
 <style>
 #bar{position:fixed;left:24px;right:24px;bottom:22px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-#tip{margin:0 72px 0 auto;color:var(--dim);font-size:14px;text-shadow:0 1px 6px #000}
+#tip{margin:0 72px 0 auto;max-width:56ch;color:var(--dim);font-size:14px;text-shadow:0 1px 6px #000}
 #touch{display:none}
 @media(pointer:coarse){#touch{display:block}}
-@media(max-width:900px){#tip{display:none}}
+@media(max-width:900px){#tip{display:none}#tip.on{display:block;order:-1;flex-basis:100%;margin:0}}
 @media(max-width:600px){#bar{left:12px;right:12px;bottom:12px;gap:6px}#bar>*{padding:0 10px}#intro{bottom:124px}}
 </style>
 <div id="bar">

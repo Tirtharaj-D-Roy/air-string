@@ -1,7 +1,7 @@
 // Runs MediaPipe hand tracking off the main thread, so drawing stays smooth.
 self.exports = {}; self.module = { exports: self.exports };
 importScripts('lib/vision.js');
-const { HandLandmarker } = Object.assign({}, self.exports, self.module.exports);
+const { GestureRecognizer } = Object.assign({}, self.exports, self.module.exports);
 const base = new URL('lib/', self.location.href).href;
 let hands = null;
 
@@ -22,16 +22,16 @@ async function load(name, total, seen) {
 function blank() { const c = new OffscreenCanvas(64, 64); c.getContext('2d').fillRect(0, 0, 64, 64); return c.transferToImageBitmap(); }
 
 async function start() {
-  const seen = { bytes: 0 }, total = 13.8e6 + 7.8e6;
-  const [wasm, model] = await Promise.all([load('vision_wasm_internal.wasm', total, seen), load('hand.task', total, seen)]);
+  const seen = { bytes: 0 }, total = 13.8e6 + 8.4e6;
+  const [wasm, model] = await Promise.all([load('vision_wasm_internal.wasm', total, seen), load('gesture.task', total, seen)]);
   const blob = URL.createObjectURL(new Blob([wasm], { type: 'application/wasm' }));
-  const make = (delegate, wasmBinaryPath) => HandLandmarker.createFromOptions(
+  const make = (delegate, wasmBinaryPath) => GestureRecognizer.createFromOptions(
     { wasmLoaderPath: base + 'vision_wasm_internal.js', wasmBinaryPath },
     { baseOptions: { modelAssetBuffer: model.slice(), delegate }, runningMode: 'VIDEO', numHands: 2,
-      minHandDetectionConfidence: .5, minHandPresenceConfidence: .5, minTrackingConfidence: .5 });
+      minHandDetectionConfidence: .4, minHandPresenceConfidence: .4, minTrackingConfidence: .4 });
   let err;
   for (const [d, p] of [['GPU', blob], ['GPU', base + 'vision_wasm_internal.wasm'], ['CPU', blob], ['CPU', base + 'vision_wasm_internal.wasm']]) {
-    try { hands = await make(d, p); hands.detectForVideo(blank(), 1); postMessage({ type: 'ready', delegate: d }); return; } catch (e) { err = e; }
+    try { hands = await make(d, p); hands.recognizeForVideo(blank(), 1); postMessage({ type: 'ready', delegate: d }); return; } catch (e) { err = e; }
   }
   throw err;
 }
@@ -39,7 +39,10 @@ async function start() {
 onmessage = e => {
   const { frame, t } = e.data;
   let out = [];
-  try { if (hands) out = hands.detectForVideo(frame, t).landmarks.map(h => h.map(p => [p.x, p.y])); }
+  try { if (hands) {
+    const r = hands.recognizeForVideo(frame, t);
+    out = r.landmarks.map((h, i) => ({ points: h.map(p => [p.x, p.y]), sign: r.gestures[i][0].score > .55 ? r.gestures[i][0].categoryName : '' }));
+  } }
   finally { frame.close(); postMessage({ type: 'hands', hands: out, t }); }
 };
 start().catch(e => postMessage({ type: 'error', message: String(e && e.message || e) }));
