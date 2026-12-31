@@ -390,7 +390,7 @@ function draw() {
   requestAnimationFrame(draw);
   const t = performance.now(); // the same clock that plucks use
   // Fast screens would redraw up to 240 times a second and take the graphics chip away from hand tracking.
-  if (t - last < 12) return;
+  if (t - last < 15) return;
   const dt = Math.min(50, t - last) / 1000; last = t;
   ctx.clearRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = ctx.lineJoin = 'round';
