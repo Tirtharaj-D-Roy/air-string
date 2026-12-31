@@ -235,7 +235,9 @@ cv.onpointerup = cv.onpointercancel = e => {
 // ---------- drawing ----------
 function fit() {
   const d = Math.min(1.5, devicePixelRatio || 1);
-  W = innerWidth || 1280; H = innerHeight || 720; // a hidden tab reports 0 cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  // A hidden tab reports a size of 0.
+  W = innerWidth || 1280; H = innerHeight || 720;
+  cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
   if (cam.hidden) setAsp(H / W);
   k = Math.max(W, H / asp); ox = (W - k) / 2; oy = (H - k * asp) / 2;
 }
