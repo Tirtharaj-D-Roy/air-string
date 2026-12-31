@@ -59,7 +59,7 @@ const bend = (s, midi) => s.voice && s.voice.src.playbackRate.setTargetAtTime(2 
 // ---------- strings ----------
 const save = () => { try { localStorage.airstring = JSON.stringify({ asp, key: $('key').value, scale: $('scale').value, strings: strings.filter(s => !s.held).map(s => [s.a.x, s.a.y, s.b.x, s.b.y]) }); } catch {} };
 const newString = (ax, ay, bx, by) => {
-  const s = { id: nextId++, a: { x: ax, y: ay }, b: { x: bx, y: by }, held: 0, hit: -1e9, amp: 0, at: .5, quiet: 0 };
+  const s = { id: nextId++, a: { x: ax, y: ay }, b: { x: bx, y: by }, held: 0, hit: -1e9, at: .5, quiet: 0, y: new Float32Array(N + 1), v: new Float32Array(N + 1) };
   s.midi = snap(rawPitch(len(s))); return s;
 };
 const say = t => { $('now').textContent = t; };
@@ -97,20 +97,22 @@ function letGo(g, t) {
   else { s.quiet = t + 350; if (s.voice) bend(s, s.midi); else pluck(s, .5, .3, t); }
   save();
 }
-function pluck(s, at, speed, t) {
+function pluck(s, at, speed, t, touch = null) {
   const vol = Math.max(.12, Math.min(1, speed / 2.5));
-  s.hit = t; s.at = at; s.amp = .006 + .02 * vol;
+  s.hit = t; s.at = at; s.vol = vol;
   const x = s.a.x + (s.b.x - s.a.x) * at, y = s.a.y + (s.b.y - s.a.y) * at;
   sound(s, s.held ? rawPitch(len(s)) : s.midi, vol, (x - .5) * 1.4);
   say(nameOf(s.midi));
-  if (!calm) for (let i = 0; i < 10 + 22 * vol; i++) {
-    const a = Math.random() * 6.283, v = Math.random() ** 2 * .35 * (.4 + vol);
-    sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - .04, born: t, life: 350 + Math.random() * 600, h: hue(s.midi) });
-  }
+  if (calm) return;
+  s.pull = { t, tip: touch && touch.tip, side: touch ? touch.side : 1, most: .012 + .034 * vol };
+  rings.push({ x, y, born: t, h: hue(s.midi), vol, reach: .1 + .16 * vol, from: s, hit: new Set([s]) });
+  names.push({ x, y, born: t, text: nameOf(s.midi), vol });
+  if (rings.length > 14) rings.shift();
+  if (names.length > 3) names.shift();
 }
 // Did a point moving p -> q cross a string? Speed is in picture widths per second.
 // Fingers of one hand crossing the same way, one after another, count as one pluck, not five.
-function strum(p, q, dt, t, hand = null, finger = 0) {
+function strum(p, q, dt, t, tip, hand = null, finger = 0) {
   const rx = q.x - p.x, ry = q.y - p.y, speed = Math.hypot(rx, ry) / dt * 1000;
   if (speed < .12) return;
   for (const s of strings) {
@@ -118,7 +120,7 @@ function strum(p, q, dt, t, hand = null, finger = 0) {
     const sx = s.b.x - s.a.x, sy = s.b.y - s.a.y, c = rx * sy - ry * sx;
     if (Math.abs(c) < 1e-9 || (hand && s.hand === hand && s.finger !== finger && s.way === Math.sign(c) && t - s.hit < 400)) continue;
     const u = ((s.a.x - p.x) * sy - (s.a.y - p.y) * sx) / c, w = ((s.a.x - p.x) * ry - (s.a.y - p.y) * rx) / c;
-    if (u > 0 && u <= 1 && w >= 0 && w <= 1) { s.hand = hand; s.finger = finger; s.way = Math.sign(c); pluck(s, w, speed, t); }
+    if (u > 0 && u <= 1 && w >= 0 && w <= 1) { s.hand = hand; s.finger = finger; s.way = Math.sign(c); pluck(s, w, speed, t, { tip, side: Math.sign(ry * sx - rx * sy) || 1 }); }
   }
 }
 
@@ -186,7 +188,7 @@ function onHands(list, t) {
       if (h.far >= 2) { letGo(h.grip, t); h.grip = null; h.rest = t + 200; }
       else if (!h.far) drag(h.grip, px, py);
     } else if (h.near >= 2) h.grip = grip(px, py);
-    else if (fresh && !h.near && !h.sign && t > (h.rest || 0)) TIPS.forEach((n, j) => { if (h.out[j]) strum(old[n], h.pts[n], dt, t, h, j); });
+    else if (fresh && !h.near && !h.sign && t > (h.rest || 0)) TIPS.forEach((n, j) => { if (h.out[j]) strum(old[n], h.pts[n], dt, t, () => hands.includes(h) && h.show[n], h, j); });
     h.t = t;
   });
   dropLost(t);
@@ -205,7 +207,7 @@ cv.onpointerdown = e => {
 cv.onpointermove = e => {
   const now = performance.now(), m = mouse.get(e.pointerId) || { p: at(e), t: now, grip: null }, q = at(e);
   if (m.grip) drag(m.grip, q.x, q.y);
-  else if (now - m.t < 120) strum(m.p, q, Math.max(4, now - m.t), now);
+  else if (now - m.t < 120) strum(m.p, q, Math.max(4, now - m.t), now, () => m.p);
   m.p = q; m.t = now; mouse.set(e.pointerId, m);
 };
 cv.onpointerup = cv.onpointercancel = e => {
@@ -237,21 +239,96 @@ function dot(x, y, r, color, a) {
   }
   ctx.globalAlpha = a; ctx.drawImage(c, x - r, y - r, r * 2, r * 2); ctx.globalAlpha = 1;
 }
+// ---------- how a plucked string moves ----------
+// Each string is a row of points obeying the wave equation, so a pluck runs to both ends and bounces back.
+const N = 32, STEP = 1 / 240;
+let rings = [], names = [];
+const waveSpeed = s => 1.6 + (s.midi - 42) / 24;
+const normal = s => { const L = len(s) || 1; return { x: -(s.b.y - s.a.y) / L, y: (s.b.x - s.a.x) / L }; };
+function shape(s, at, high) {
+  for (let i = 0; i <= N; i++) { const u = i / N; s.y[i] = high * (u < at ? u / at : (1 - u) / (1 - at)); s.v[i] = 0; }
+}
+function snapBack(s, high, t) {
+  const n = normal(s), side = Math.sign(high) || 1, x = s.a.x + (s.b.x - s.a.x) * s.at + n.x * high, y = s.a.y + (s.b.y - s.a.y) * s.at + n.y * high;
+  shape(s, s.at, high); s.pull = null; s.free = t; s.awake = true;
+  for (let i = 0; i < 8 + 22 * s.vol; i++) {
+    const a = Math.random() * 6.283, v = Math.random() ** 1.3 * .42 * (.4 + s.vol), kick = side * .22 * Math.random() * s.vol;
+    sparks.push({ x, y, vx: Math.cos(a) * v + n.x * kick, vy: Math.sin(a) * v + n.y * kick, born: t, life: 300 + Math.random() * 600, h: hue(s.midi) });
+  }
+  if (sparks.length > 260) sparks.splice(0, sparks.length - 260);
+}
+function moveString(s, dt, t) {
+  if (s.pull) {
+    // Caught on the finger: stretch with it until it slips off.
+    const p = s.pull, n = normal(s), q = p.tip && p.tip();
+    if (!q) return snapBack(s, p.side * p.most * .6, t);
+    const off = (q.x - s.a.x) * n.x + (q.y - s.a.y) * n.y, along = ((q.x - s.a.x) * n.y - (q.y - s.a.y) * n.x) / (len(s) || 1);
+    const far = off * p.side;
+    if (far > 0) { s.at = Math.max(.06, Math.min(.94, along)); p.best = Math.max(p.best || 0, Math.min(far, p.most)); }
+    if (far > p.most || t - p.t > 180 || (p.best && far < p.best * .6)) return snapBack(s, p.side * Math.max(p.best || 0, p.most * .5), t);
+    if (far > 0) { shape(s, s.at, off); s.awake = true; }
+    return;
+  }
+  if (!s.awake) return;
+  const { y, v } = s, pull = (waveSpeed(s) * N) ** 2 * STEP, fade = Math.exp(-1.7 * STEP);
+  for (s.left = Math.min(.05, (s.left || 0) + dt); s.left >= STEP; s.left -= STEP) {
+    for (let i = 1; i < N; i++) v[i] = (v[i] + pull * (y[i - 1] - 2 * y[i] + y[i + 1])) * fade;
+    for (let i = 1; i < N; i++) y[i] += v[i] * STEP;
+  }
+  let most = 0; for (let i = 1; i < N; i++) most = Math.max(most, Math.abs(y[i]));
+  if (most * k < .25 && t - s.free > 600) { y.fill(0); v.fill(0); s.awake = false; }
+}
+function drawRings(t) {
+  rings = rings.filter(r => t - r.born < 650);
+  for (const r of rings) {
+    const age = (t - r.born) / 650, size = r.reach * (1 - (1 - age) ** 3), fade = (1 - age) ** 2;
+    ctx.lineWidth = 1 + 5 * fade * r.vol; ctx.strokeStyle = `hsl(${r.h} 95% 78% / ${.9 * fade})`;
+    ctx.beginPath(); ctx.arc(X(r.x), Y(r.y), size * k, 0, 7); ctx.stroke();
+    if (age < .25) dot(X(r.x), Y(r.y), (30 + 60 * r.vol) * (1 - age), `hsl(${Math.round(r.h / 10) * 10} 95% 70%)`, 1 - age * 4);
+    // As the ring reaches a neighbouring string, that string shivers.
+    for (const s of strings) if (!r.hit.has(s) && !s.pull) {
+      const L = len(s); if (L < MIN_LEN) continue;
+      const u = Math.max(.1, Math.min(.9, ((r.x - s.a.x) * (s.b.x - s.a.x) + (r.y - s.a.y) * (s.b.y - s.a.y)) / (L * L)));
+      const x = s.a.x + (s.b.x - s.a.x) * u - r.x, y = s.a.y + (s.b.y - s.a.y) * u - r.y, d = Math.hypot(x, y);
+      if (d > size) continue;
+      const n = normal(s), push = (Math.sign(x * n.x + y * n.y) || 1) * .4 * r.vol * (1 - d / r.reach);
+      for (let i = 1; i < N; i++) s.v[i] += push * Math.exp(-(((i / N - u) / .09) ** 2));
+      r.hit.add(s); s.awake = true; s.free = t;
+    }
+  }
+}
+function drawNames(t) {
+  names = names.filter(m => t - m.born < 800);
+  ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+  for (const m of names) {
+    const age = (t - m.born) / 800, pop = Math.min(1, age * 8);
+    ctx.globalAlpha = (1 - age) ** 1.5; ctx.font = `italic ${Math.round((26 + 26 * m.vol) * (.5 + .5 * pop))}px Newsreader, Georgia, serif`;
+    ctx.fillText(m.text, X(m.x), Y(m.y) - 34 - 46 * (1 - (1 - age) ** 2));
+  }
+  ctx.globalAlpha = 1;
+}
 function drawString(s, t) {
   const ax = X(s.a.x), ay = Y(s.a.y), bx = X(s.b.x), by = Y(s.b.y), L = Math.hypot(bx - ax, by - ay);
   if (L < 2) return dot(ax, ay, 18, '#fff', .9);
-  const nx = -(by - ay) / L, ny = (bx - ax) / L, age = (t - s.hit) / 1000, ring = age < 4 ? Math.exp(-age * 1.8) : 0;
-  const A = calm ? 0 : s.amp * k * ring, w = 60 + (s.midi - 42), h = hue(s.midi), n = Math.max(2, Math.round(L / 8));
-  ctx.beginPath();
-  for (let i = 0; i <= n; i++) {
-    const u = i / n, y = A * (Math.sin(Math.PI * u) * Math.sin(Math.PI * s.at) * Math.cos(age * w) + .5 * Math.sin(2 * Math.PI * u) * Math.sin(2 * Math.PI * s.at) * Math.cos(age * w * 1.9));
-    ctx.lineTo(ax + (bx - ax) * u + nx * y, ay + (by - ay) * u + ny * y);
-  }
+  const n = normal(s), age = (t - s.hit) / 1000, ring = age < 4 ? Math.exp(-age * 1.8) * (s.vol || 0) : 0, h = hue(s.midi);
+  const at = u => { const i = Math.min(N - 1, Math.floor(u * N)), f = u * N - i, y = (s.y[i] + (s.y[i + 1] - s.y[i]) * f) * k; return [ax + (bx - ax) * u + n.x * y, ay + (by - ay) * u + n.y * y]; };
+  ctx.beginPath(); ctx.moveTo(ax, ay);
+  if (s.awake) for (let i = 1; i < N; i++) ctx.lineTo(...at(i / N));
+  ctx.lineTo(bx, by);
   for (const [lw, a, l] of [[16, .10, 60], [8, .22, 65], [4, .7, 72], [1.8, 1, 94]]) {
-    ctx.lineWidth = lw * (1 + ring * .7); ctx.strokeStyle = `hsl(${h} 95% ${l}% / ${Math.min(1, a * (1 + ring))})`; ctx.stroke();
+    ctx.lineWidth = lw * (1 + ring); ctx.strokeStyle = `hsl(${h} 95% ${l}% / ${Math.min(1, a * (1 + ring * 1.5))})`; ctx.stroke();
   }
-  const c = `hsl(${h} 95% 72%)`;
-  dot(ax, ay, s.held === 'a' ? 24 : 9, c, 1); dot(bx, by, s.held === 'b' ? 24 : 9, c, 1);
+  const c = `hsl(${h} 95% 72%)`, ends = [0, 0], since = (t - s.free) / 1000;
+  if (s.awake && !s.pull && since < 1.6 && ring) {
+    // Two beads of light ride the wave and flare as they bounce off the ends.
+    const glow = (1 - since / 1.6) ** 1.5 * (.4 + .6 * s.vol);
+    for (const way of [1, -1]) for (let i = 0; i < 4; i++) {
+      const u = Math.abs(((s.at + way * waveSpeed(s) * Math.max(0, since - i * .012)) % 2 + 2) % 2), p = u > 1 ? 2 - u : u;
+      dot(...at(p), (16 + 10 * s.vol) * (1 - i * .2), c, glow * (1 - i * .24));
+      if (!i) { ends[0] = Math.max(ends[0], glow * (1 - p * 8)); ends[1] = Math.max(ends[1], glow * (1 - (1 - p) * 8)); }
+    }
+  }
+  dot(ax, ay, (s.held === 'a' ? 24 : 9) + 26 * ends[0], c, 1); dot(bx, by, (s.held === 'b' ? 24 : 9) + 26 * ends[1], c, 1);
 }
 function label(s) {
   if (len(s) < MIN_LEN) return;
@@ -261,19 +338,21 @@ function label(s) {
   else { ctx.textAlign = 'left'; ctx.fillText(nameOf(s.midi), X(l.x) + 8, Y(l.y) - 10); }
 }
 let last = 0;
-function draw(t) {
+function draw() {
   requestAnimationFrame(draw);
+  const t = performance.now(); // the same clock that plucks use
   // Fast screens would redraw up to 240 times a second and take the graphics chip away from hand tracking.
   if (t - last < 12) return;
   const dt = Math.min(50, t - last) / 1000; last = t;
   ctx.clearRect(0, 0, W, H);
   ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = ctx.lineJoin = 'round';
-  for (const s of strings) drawString(s, t);
+  for (const s of strings) { moveString(s, dt, t); drawString(s, t); }
+  drawRings(t);
   sparks = sparks.filter(p => t - p.born < p.life);
   for (const p of sparks) {
     p.vy += .22 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
-    ctx.fillStyle = `hsl(${p.h} 100% 82% / ${1 - (t - p.born) / p.life})`;
-    ctx.fillRect(X(p.x) - 1, Y(p.y) - 1, 2.2, 2.2);
+    ctx.strokeStyle = `hsl(${p.h} 100% 82% / ${1 - (t - p.born) / p.life})`; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(X(p.x), Y(p.y)); ctx.lineTo(X(p.x - p.vx * .035), Y(p.y - p.vy * .035)); ctx.stroke();
   }
   for (const h of hands) {
     // Glide between camera readings, so the hand moves smoothly at any tracking speed.
@@ -310,7 +389,7 @@ function draw(t) {
     ctx.font = 'italic 24px Newsreader, Georgia, serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.fillText(SIGNS[h.sign].name, cx, cy + 8);
   }
   ctx.globalCompositeOperation = 'source-over';
-  strings.forEach(label);
+  strings.forEach(label); drawNames(t);
 }
 
 // ---------- camera ----------
