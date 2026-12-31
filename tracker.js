@@ -63,7 +63,7 @@ function clean(frame) {
 // Precision mode: a larger model (RTMPose) corrects the joints that MediaPipe finds, and holds on to a hand that
 // MediaPipe loses. It only stays on if the graphics chip is quick enough to play with.
 const FAST = 35;
-let rtm = null, kept = [], timing = false, last = [];
+let rtm = null, kept = [], timing = false, last = null;
 async function precise(on, force) {
   if (rtm) { rtm.close(); rtm = null; kept = []; }
   if (!on) return postMessage({ type: 'precise', on: false });
@@ -78,7 +78,7 @@ async function precise(on, force) {
     if (time > FAST && !force) { made.close(); return postMessage({ type: 'precise', on: false, slow: time }); }
     rtm = made; postMessage({ type: 'precise', on: true });
   } catch (e) { postMessage({ type: 'precise', on: false, error: String(e && e.message || e) }); }
-  finally { timing = false; }
+  finally { timing = false; if (last) { postMessage(last); last = null; } }
 }
 const D2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const centre = p => [p.reduce((n, q) => n + q[0], 0) / 21, p.reduce((n, q) => n + q[1], 0) / 21];
@@ -114,13 +114,13 @@ async function refine(found, src) {
 onmessage = async e => {
   if (e.data.precise !== undefined) return precise(e.data.precise, e.data.force);
   const { frame, t } = e.data;
-  if (timing) { frame.close(); return postMessage({ type: 'hands', hands: last, t }); }
+  if (timing) { frame.close(); last = { type: 'hands', hands: [], t }; return; } // answered after the timing, so no more come
   let out = [];
   try { if (hands) {
     const src = clean(frame), r = hands.recognizeForVideo(src, t);
     out = r.landmarks.map((h, i) => ({ points: h.map(p => [p.x, p.y]), straight: straight(r.worldLandmarks[i]), thumb: thumb(r.worldLandmarks[i]), side: r.handedness[i][0].categoryName, sign: r.gestures[i][0].score > .55 ? r.gestures[i][0].categoryName : '' }));
     if (rtm) out = await refine(out, src);
   } }
-  finally { frame.close(); last = out; postMessage({ type: 'hands', hands: out, t }); }
+  finally { frame.close(); postMessage({ type: 'hands', hands: out, t }); }
 };
 start().catch(e => postMessage({ type: 'error', message: String(e && e.message || e) }));
