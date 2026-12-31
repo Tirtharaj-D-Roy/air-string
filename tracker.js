@@ -39,13 +39,16 @@ async function start() {
 // How straight each finger is, index to little, from its joints in 3D: about 0.3 curled, 0.9 straight.
 const D3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const straight = w => [5, 9, 13, 17].map(k => D3(w[k], w[k + 3]) / (D3(w[k], w[k + 1]) + D3(w[k + 1], w[k + 2]) + D3(w[k + 2], w[k + 3])));
+// The thumb folds sideways, so straightness says little. Instead: how far its tip is from the little-finger side
+// of the palm (about 0.7 tucked in, 1.2 or more held out), and from the base of the index finger.
+const thumb = w => [D3(w[4], w[17]) / D3(w[2], w[17]), D3(w[4], w[5]) / D3(w[0], w[9])];
 
 onmessage = e => {
   const { frame, t } = e.data;
   let out = [];
   try { if (hands) {
     const r = hands.recognizeForVideo(frame, t);
-    out = r.landmarks.map((h, i) => ({ points: h.map(p => [p.x, p.y]), straight: straight(r.worldLandmarks[i]), sign: r.gestures[i][0].score > .55 ? r.gestures[i][0].categoryName : '' }));
+    out = r.landmarks.map((h, i) => ({ points: h.map(p => [p.x, p.y]), straight: straight(r.worldLandmarks[i]), thumb: thumb(r.worldLandmarks[i]), sign: r.gestures[i][0].score > .55 ? r.gestures[i][0].categoryName : '' }));
   } }
   finally { frame.close(); postMessage({ type: 'hands', hands: out, t }); }
 };

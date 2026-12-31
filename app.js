@@ -130,9 +130,12 @@ const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,
 const D = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 const middle = l => ({ x: l.reduce((n, p) => n + p.x, 0) / 21, y: l.reduce((n, p) => n + p.y, 0) / 21 });
 const sizeOf = l => Math.max(D(l[0], l[9]), D(l[5], l[17]) * 1.3) || 1;
+// Each finger from thumb to little: above 0 is open, below 0 is folded, and about 1 either way is certain.
+const limit = v => Math.max(-2, Math.min(2, v));
+const openness = d => [limit(Math.min((d.thumb[0] - 1.08) / .1, (d.thumb[1] - .42) / .06)), ...d.straight.map(v => limit((v - .51) / .06))];
 let lastSeen = 0;
 function onHands(list, t) {
-  let seen = list.map(d => { const l = d.points.map(([x, y]) => ({ x: 1 - x, y: y * asp })); return { l, sign: d.sign, out: d.straight.map(v => v > .5), c: middle(l) }; });
+  let seen = list.map(d => { const l = d.points.map(([x, y]) => ({ x: 1 - x, y: y * asp })); return { l, sign: d.sign, open: openness(d), c: middle(l) }; });
   // The tracker sometimes reports one hand twice.
   seen = seen.filter((a, i) => !seen.slice(0, i).some(b => a.l.reduce((n, p, j) => n + D(p, b.l[j]), 0) / 21 < .35 * sizeOf(b.l)));
   if (seen.length) lastSeen = t;
@@ -142,9 +145,9 @@ function onHands(list, t) {
   seen.forEach(({ c }, i) => hands.forEach(h => pairs.push([D(c, h.c), i, h])));
   const got = new Map();
   for (const [d, i, h] of pairs.sort((p, q) => p[0] - q[0])) if (d < .3 && !got.has(i) && ![...got.values()].includes(h)) got.set(i, h);
-  seen.forEach(({ l, sign, out, c }, i) => {
+  seen.forEach(({ l, sign, open, c }, i) => {
     let h = got.get(i);
-    if (!h) hands.push(h = { c, pts: l.map(p => ({ ...p })), trails: TIPS.map(() => []), t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
+    if (!h) hands.push(h = { c, pts: l.map(p => ({ ...p })), show: l.map(p => ({ ...p })), open, up: open.map(v => v > 0), trails: TIPS.map(() => []), t: 0, grip: null, near: 0, far: 0, sign: '', signAt: 0, signSeen: 0 });
     const dt = t - h.t, fresh = dt > 0 && dt < 260;
     const pace = fresh ? D(c, h.c) / dt * 1000 : 0;
     h.c = c;
@@ -158,9 +161,13 @@ function onHands(list, t) {
     TIPS.forEach((n, j) => { if (!fresh) h.trails[j] = []; h.trails[j].push({ x: h.pts[n].x, y: h.pts[n].y, t }); });
 
     // Read the whole hand: which fingers are out, and is it a fist?
-    const gap = D(l[4], l[8]) / sizeOf(l), curled = !out.includes(true);
+    const gap = D(l[4], l[8]) / sizeOf(l), pinching = gap < .5;
+    // Average out flicker, and change a finger's state only on a clear reading.
+    h.open = h.open.map((v, j) => fresh ? v + (open[j] - v) * .55 : open[j]);
+    h.up = h.up.map((u, j) => u ? h.open[j] > -.7 : h.open[j] > .7);
+    const curled = !h.up.slice(1).includes(true);
     h.fist = curled || sign === 'Closed_Fist';
-    h.out = [gap > .6 && !h.fist, ...out.map(o => o && !h.fist)];
+    h.out = h.up.map((u, j) => u && !h.fist && !(j === 0 && pinching));
     if (sign === 'Thumb_Down' && !curled) sign = '';
 
     if (SIGNS[sign] && !h.grip) {
@@ -207,7 +214,7 @@ cv.onpointerup = cv.onpointercancel = e => {
 
 // ---------- drawing ----------
 function fit() {
-  const d = Math.min(2, devicePixelRatio || 1);
+  const d = Math.min(1.5, devicePixelRatio || 1);
   W = innerWidth; H = innerHeight; cv.width = W * d; cv.height = H * d; ctx.setTransform(d, 0, 0, d, 0, 0);
   if (cam.hidden) setAsp(H / W);
   k = Math.max(W, H / asp); ox = (W - k) / 2; oy = (H - k * asp) / 2;
@@ -217,10 +224,17 @@ function setAsp(a) {
   asp = a; for (const s of strings) if (!s.held) s.midi = snap(rawPitch(len(s)));
 }
 const X = x => ox + x * k, Y = y => oy + y * k;
+// Each colour's glow is painted once and then reused, which is far lighter than a new gradient every time.
+const glows = new Map();
 function dot(x, y, r, color, a) {
-  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-  g.addColorStop(0, '#fff'); g.addColorStop(.25, color); g.addColorStop(1, 'transparent');
-  ctx.globalAlpha = a; ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+  let c = glows.get(color);
+  if (!c) {
+    glows.set(color, c = document.createElement('canvas')); c.width = c.height = 64;
+    const q = c.getContext('2d'), g = q.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, '#fff'); g.addColorStop(.25, color); g.addColorStop(1, 'transparent');
+    q.fillStyle = g; q.fillRect(0, 0, 64, 64);
+  }
+  ctx.globalAlpha = a; ctx.drawImage(c, x - r, y - r, r * 2, r * 2); ctx.globalAlpha = 1;
 }
 function drawString(s, t) {
   const ax = X(s.a.x), ay = Y(s.a.y), bx = X(s.b.x), by = Y(s.b.y), L = Math.hypot(bx - ax, by - ay);
@@ -242,10 +256,8 @@ function label(s) {
   if (len(s) < MIN_LEN) return;
   const [l, r] = s.a.x < s.b.x ? [s.a, s.b] : [s.b, s.a], big = s.held;
   ctx.font = `italic ${big ? 30 : 17}px Newsreader, Georgia, serif`; ctx.fillStyle = '#fff';
-  ctx.shadowColor = '#000'; ctx.shadowBlur = 6;
   if (big) { ctx.textAlign = 'center'; ctx.fillText(nameOf(s.midi), X((l.x + r.x) / 2), Y((l.y + r.y) / 2) - 18); }
   else { ctx.textAlign = 'left'; ctx.fillText(nameOf(s.midi), X(l.x) + 8, Y(l.y) - 10); }
-  ctx.shadowBlur = 0;
 }
 let last = 0;
 function draw(t) {
@@ -261,14 +273,17 @@ function draw(t) {
     ctx.fillRect(X(p.x) - 1, Y(p.y) - 1, 2.2, 2.2);
   }
   for (const h of hands) {
-    // The whole hand: fingers that can play glow, curled ones stay dim.
+    // Glide between camera readings, so the hand moves smoothly at any tracking speed.
+    const ease = 1 - Math.exp(-dt / .03);
+    h.show.forEach((p, i) => { p.x += (h.pts[i].x - p.x) * ease; p.y += (h.pts[i].y - p.y) * ease; });
+    // The whole hand: fingers that can play glow, folded ones stay dim.
     for (const [a, b] of BONES) {
       const j = Math.ceil(b / 4) - 1, palm = a === 0 || b - a !== 1, lit = !palm && !h.sign && (h.grip ? j < 2 : h.out[j]);
       ctx.strokeStyle = lit ? '#ffb27a' : '#ffffff59'; ctx.lineWidth = lit ? 4 : 2.5;
-      ctx.beginPath(); ctx.moveTo(X(h.pts[a].x), Y(h.pts[a].y)); ctx.lineTo(X(h.pts[b].x), Y(h.pts[b].y)); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(X(h.show[a].x), Y(h.show[a].y)); ctx.lineTo(X(h.show[b].x), Y(h.show[b].y)); ctx.stroke();
     }
     ctx.fillStyle = '#ffffffa6';
-    for (const p of h.pts) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 3, 0, 7); ctx.fill(); }
+    for (const p of h.show) { ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), 3, 0, 7); ctx.fill(); }
     TIPS.forEach((n, j) => {
       const tr = h.trails[j] = h.trails[j].filter(q => t - q.t < 260);
       if (!h.out[j] || h.grip || h.sign) return;
@@ -278,11 +293,11 @@ function draw(t) {
         ctx.globalAlpha = Math.max(0, 1 - (t - b.t) / 260); ctx.strokeStyle = '#ffb27a'; ctx.lineWidth = 4;
         ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(b.x), Y(b.y)); ctx.stroke();
       }
-      dot(X(h.pts[n].x), Y(h.pts[n].y), 14, '#ffb27a', 1);
+      dot(X(h.show[n].x), Y(h.show[n].y), 14, '#ffb27a', 1);
     });
     if (!h.sign) {
       ctx.font = 'italic 18px Newsreader, Georgia, serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
-      ctx.fillText(h.grip ? 'Drawing' : h.fist ? 'Resting' : 'Ready', X(h.pts[0].x), Y(h.pts[0].y) + 28);
+      ctx.fillText(h.grip ? 'Drawing' : h.fist ? 'Resting' : 'Ready', X(h.show[0].x), Y(h.show[0].y) + 28);
       continue;
     }
     // The ring fills while a hand sign is held.
@@ -311,13 +326,14 @@ function startWorker() {
   };
 }
 function playing() { msg(''); $('intro').hidden = true; lastSeen = performance.now(); hint(HANDS_TIP); $('tip').className = 'on'; }
-let sent = -1;
+let sent = -1, sentAt = 0;
 function feed() {
   if (!stream) return;
-  if (ready && !busy && cam.readyState >= 2 && cam.currentTime !== sent) {
+  if (ready && !busy && cam.readyState >= 2 && cam.currentTime !== sent && (performance.now() - lastSeen < 2000 || performance.now() - sentAt > 100)) {
+    // A smaller copy tracks about twice as fast. With no hand in view, look only ten times a second.
     busy = true; sent = cam.currentTime;
-    const t = performance.now();
-    createImageBitmap(cam).then(frame => worker.postMessage({ frame, t }, [frame])).catch(() => { busy = false; });
+    const t = sentAt = performance.now(), s = Math.min(1, 640 / Math.max(cam.videoWidth, cam.videoHeight));
+    createImageBitmap(cam, { resizeWidth: Math.round(cam.videoWidth * s), resizeHeight: Math.round(cam.videoHeight * s), resizeQuality: 'medium' }).then(frame => worker.postMessage({ frame, t }, [frame])).catch(() => { busy = false; });
   }
   requestAnimationFrame(feed);
 }
