@@ -1,6 +1,7 @@
 {
 // All positions are in "stage units": the picture is 1 wide and `asp` tall.
 const $ = id => document.getElementById(id);
+const release = new URL(document.currentScript.src).search;
 const cv = $('stage'), ctx = cv.getContext('2d'), cam = $('cam');
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -299,7 +300,7 @@ let worker = null, ready = false, busy = false, stream = null;
 const msg = t => { $('msg').textContent = t; };
 function startWorker() {
   if (worker) return;
-  worker = new Worker('tracker.js');
+  worker = new Worker('tracker.js' + release);
   const fail = m => { worker.terminate(); worker = null; ready = busy = false; stopCam(); msg('Hand tracking could not start (' + m + '). You can still play with the mouse.'); };
   worker.onerror = e => fail(e.message || 'worker error');
   worker.onmessage = ({ data: d }) => {
