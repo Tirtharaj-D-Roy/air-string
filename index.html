@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Air String</title>
+<meta name="description" content="Pinch the air to draw a string of light, then pluck it to play a real piano note. Runs in your browser with just a webcam.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600&family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&display=swap">
+<style>
+:root{--bg:#0c090d;--ink:#f6eff2;--dim:#c3b6be;--line:#ffffff30;--hot:#ffb27a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);color-scheme:dark;font:16px/1.5 Figtree,system-ui,sans-serif;overflow:hidden}
+button,select{font:inherit;color:inherit;min-height:44px;border-radius:10px;border:1px solid var(--line);background:#1a151bd9;padding:0 14px;cursor:pointer}
+button:hover,select:hover{border-color:#ffffff80}
+:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+video,canvas{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover;transform:scaleX(-1);opacity:.42}
+canvas{touch-action:none;cursor:crosshair;mix-blend-mode:screen}
+#now{position:fixed;left:24px;top:18px;margin:0;font:italic 24px/1.2 Newsreader,Georgia,serif;pointer-events:none;text-shadow:0 1px 8px #000}
+</style>
+<video id="cam" playsinline muted hidden></video>
+<canvas id="stage" aria-label="Playing area. Drag to draw a string, move across a string to pluck it."></canvas>
+<p id="now" role="status"></p>
+<style>
+#intro{position:fixed;left:24px;right:24px;bottom:96px;max-width:480px;pointer-events:none}
+#intro>*{pointer-events:auto}
+h1{font:400 clamp(44px,8vw,64px)/1 Newsreader,Georgia,serif;margin:0 0 12px;letter-spacing:-.02em}
+#intro p{margin:0 0 18px;color:var(--dim);max-width:44ch}
+#go{background:var(--hot);color:#241208;border-color:transparent;font-weight:600;padding:0 22px;min-height:48px}
+#msg{margin:14px 0 0!important;color:var(--ink)!important}
+#msg:empty{display:none}
+#by{margin:14px 0 0!important;font-size:13px}#by a{color:inherit}
+</style>
+<section id="intro">
+<h1>Air String</h1>
+<p>Pinch the air to draw a string of light. Pluck it to play a note. Longer strings sound lower.</p>
+<button id="go">Turn on camera</button>
+<p id="msg" role="status"></p>
+<p id="by">Idea from @alapanx and @yurii17k. Piano: Salamander Grand by Alexander Holm, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.</p>
+</section>
+<style>
+#bar{position:fixed;left:24px;right:24px;bottom:22px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#tip{margin:0 72px 0 auto;color:var(--dim);font-size:14px;text-shadow:0 1px 6px #000}
+#touch{display:none}
+@media(pointer:coarse){#touch{display:block}}
+@media(max-width:900px){#tip{display:none}}
+@media(max-width:600px){#bar{left:12px;right:12px;bottom:12px;gap:6px}#bar>*{padding:0 10px}#intro{bottom:124px}}
+</style>
+<div id="bar">
+<select id="key" aria-label="Key"></select>
+<select id="scale" aria-label="Scale"><option value="chromatic">All notes</option><option value="major">Major</option><option value="minor">Minor</option><option value="penta">Pentatonic</option></select>
+<button id="touch" aria-pressed="false">Draw</button>
+<button id="harp">Harp</button>
+<button id="undo">Undo</button>
+<button id="clear">Clear</button>
+<button id="stop" hidden>Camera off</button>
+<p id="tip">Mouse: drag to draw, sweep across to pluck, drag an end to retune</p>
+</div>
+<script src="app.js"></script>
+</body></html>
